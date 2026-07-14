@@ -1,0 +1,565 @@
+/**
+ * 溢出笔记 — 首页 Index v2.0
+ * W1 D2: v0暖紫方案全面移植
+ * 设计稿: Weike v0 (2026-06-11 17:54)
+ */
+
+import { router, UIContext } from '@kit.ArkUI'
+import { DatabaseHelper } from '../database/DatabaseHelper'
+import { Note, NoteListItem } from '../model/NoteModel'
+import { DesignTokens as DT } from '../common/DesignTokens'
+import { IconTokens as I } from '../common/IconTokens'
+
+// ── 预设卡片数据 ──
+interface PresetCard {
+  title: string;
+  preview: string;
+  time: string;
+  tag: string;
+  image: string;
+  overlay: string;
+}
+
+const PRESET_CARDS: PresetCard[] = [
+  {
+    title: '我的第一篇笔记',
+    preview: '在安静的夜晚,伴着轻柔的音乐写下今天的灵感。溢出笔记让记录变成一种享受。',
+    time: '2小时前',
+    tag: '笔记',
+    image: 'scenes/mountain-forest.png',
+    overlay: 'rgba(107,140,100,0.5)'
+  },
+  {
+    title: '周末灵感清单',
+    preview: '整理本周收集的设计参考与配色方案,准备用于下一个卡片模板。',
+    time: '昨天',
+    tag: '卡片',
+    image: 'scenes/sunset-city.png',
+    overlay: 'rgba(180,120,80,0.5)'
+  },
+  {
+    title: '雨声里的思考',
+    preview: '听着雨声白噪音,把脑海里漂浮的想法慢慢沉淀成文字。',
+    time: '3天前',
+    tag: '笔记',
+    image: 'scenes/ocean-dawn.png',
+    overlay: 'rgba(80,130,180,0.5)'
+  }
+]
+
+// ── Rose spinner HTML（12 辐条 CSS 动画）──
+const SPINNER_HTML: string = `<html><head><style>
+body{margin:0;background:transparent;display:flex;align-items:center;justify-content:center;height:100%}
+.lds-spinner{width:64px;height:64px;position:relative}
+.lds-spinner div{transform-origin:32px 32px;animation:lds-spinner 1.2s linear infinite}
+.lds-spinner div:after{content:" ";display:block;position:absolute;top:2px;left:30px;width:4px;height:14px;border-radius:20%;background:#c4b5fd}
+.lds-spinner div:nth-child(1){transform:rotate(0deg);animation-delay:-1.1s}
+.lds-spinner div:nth-child(2){transform:rotate(30deg);animation-delay:-1s}
+.lds-spinner div:nth-child(3){transform:rotate(60deg);animation-delay:-0.9s}
+.lds-spinner div:nth-child(4){transform:rotate(90deg);animation-delay:-0.8s}
+.lds-spinner div:nth-child(5){transform:rotate(120deg);animation-delay:-0.7s}
+.lds-spinner div:nth-child(6){transform:rotate(150deg);animation-delay:-0.6s}
+.lds-spinner div:nth-child(7){transform:rotate(180deg);animation-delay:-0.5s}
+.lds-spinner div:nth-child(8){transform:rotate(210deg);animation-delay:-0.4s}
+.lds-spinner div:nth-child(9){transform:rotate(240deg);animation-delay:-0.3s}
+.lds-spinner div:nth-child(10){transform:rotate(270deg);animation-delay:-0.2s}
+.lds-spinner div:nth-child(11){transform:rotate(300deg);animation-delay:-0.1s}
+.lds-spinner div:nth-child(12){transform:rotate(330deg);animation-delay:0s}
+@keyframes lds-spinner{0%{opacity:1}100%{opacity:0}}
+</style></head><body><div class="lds-spinner"><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div><div></div></div></body></html>`
+
+@Entry
+@Component
+struct Index {
+  @State notes: NoteListItem[] = []
+  @State currentIndex: number = 0
+  @State currentTab: number = 0
+  @State searchFocused: boolean = false
+  @State searchText: string = ''
+  @State cardCount: number = 0
+  @State templateCount: number = 10
+  private db = DatabaseHelper.getInstance()
+  private uiContext: UIContext = this.getUIContext()
+
+  aboutToAppear(): void {
+    this.uiContext.getFont().registerFont({
+      familyName: 'overflow-icons',
+      familySrc: $rawfile('fonts/overflow-icons.ttf')
+    })
+    this.loadNotes()
+  }
+
+  onPageShow(): void {
+    this.loadNotes()
+  }
+
+  async loadNotes(): Promise<void> {
+    try {
+      const allNotes = await this.db.getAllNotes()
+      this.notes = allNotes.map(n => NoteListItem.fromNote(n))
+      this.cardCount = this.notes.length
+    } catch (e) {
+      console.error('[OverflowNotes] Index loadNotes error:', JSON.stringify(e))
+    }
+  }
+
+  async performSearch(): Promise<void> {
+    if (this.searchText.trim().length === 0) {
+      this.loadNotes()
+      return
+    }
+    try {
+      const results = await this.db.searchNotes(this.searchText.trim())
+      this.notes = results.map(n => NoteListItem.fromNote(n))
+      this.cardCount = this.notes.length
+    } catch (e) {
+      console.error('[OverflowNotes] Index search error:', JSON.stringify(e))
+    }
+  }
+
+  formatToday(): string {
+    const d = new Date()
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const day = String(d.getDate()).padStart(2, '0')
+    return y + '.' + m + '.' + day
+  }
+
+  build() {
+    Stack() {
+      // ═══ Rose 加载动画（顶层，2s 后淡出）═══
+      if (this.showSpinner) {
+        Web({ src: 'about:blank', controller: this.spinnerController })
+          .width(64)
+          .height(64)
+          .backgroundColor(Color.Transparent)
+          .position({ x: '50%', y: '30%' })
+          .translate({ x: '-50%' })
+          .opacity(this.showSpinner ? 1 : 0)
+          .animation({ duration: 500, curve: Curve.EaseOut })
+          .hitTestBehavior(HitTestMode.Transparent)
+      }
+
+      // ═══ 底层：v0 暖紫渐变背景 ═══
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          direction: GradientDirection.Bottom,
+          colors: [
+            [DT.ACCENT_PURPLE, 0.0],
+            [DT.ACCENT_CYAN, 0.4],
+            [DT.BG_BASE, 1.0]
+          ]
+        })
+
+      // ═══ 内容层 ═══
+      Scroll() {
+        Column() {
+          this.buildHeroArea()
+          this.buildSearchBar()
+          this.buildRecentCards()
+        }
+        .width('100%')
+        .padding({ top: 56, bottom: DT.TAB_HEIGHT + DT.SPACE_LG })
+      }
+      .width('100%')
+      .height('100%')
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+
+      // ═══ 底部导航栏 ═══
+      this.buildBottomNav()
+    }
+    .width('100%')
+    .height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+  }
+
+  // ── Hero 区 ──
+  @Builder
+  buildHeroArea() {
+    Column() {
+      // 圆形封面 — 图标 + 辉光
+      Column() {
+        Text(I.PEN)
+          .fontFamily(I.FONT_FAMILY)
+          .fontSize(50)
+          .opacity(0.35)
+      }
+      .width(DT.HERO_CIRCLE_SIZE)
+      .height(DT.HERO_CIRCLE_SIZE)
+      .borderRadius(DT.RADIUS_FULL)
+      .justifyContent(FlexAlign.Center)
+      .linearGradient({
+        angle: 135,
+        colors: [
+          [DT.ACCENT_PURPLE, 0.0],
+          [DT.ACCENT_PURPLE_MEDIUM, 0.5],
+          [DT.ACCENT_CYAN, 1.0]
+        ]
+      })
+      .shadow({
+        radius: 40,
+        color: 'rgba(196, 181, 253, 0.3)',
+        offsetY: 0
+      })
+      .shadow({
+        radius: 80,
+        color: 'rgba(103, 232, 249, 0.15)',
+        offsetY: 0
+      })
+      .animation({ duration: 500, curve: Curve.EaseOut })
+
+      Blank().height(20)
+
+      // 大标题
+      Text('溢出笔记')
+        .fontSize(DT.FONT_HERO)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(DT.TEXT_PRIMARY)
+        .letterSpacing(-0.5)
+        .textAlign(TextAlign.Center)
+        .shadow({ radius: 20, color: 'rgba(196, 181, 253, 0.25)' })
+        .animation({ duration: 500, curve: Curve.EaseOut })
+
+      Blank().height(8)
+
+      // 日期
+      Text(this.formatToday())
+        .fontSize(DT.FONT_BODY)
+        .fontColor('#6b6480')
+        .letterSpacing(2)
+
+      Blank().height(4)
+
+      // 副标题
+      Text('音乐播放器风格的笔记创作工具')
+        .fontSize(DT.FONT_CAPTION)
+        .fontColor('#5a5470')
+
+      Blank().height(12)
+
+      // 统计条
+      Row() {
+        this.buildStatItem('笔记', this.notes.length.toString())
+        Text(' · ')
+          .fontSize(DT.FONT_LABEL)
+          .fontColor(DT.ACCENT_PURPLE_MEDIUM)
+          .fontWeight(FontWeight.Medium)
+        this.buildStatItem('卡片', this.cardCount.toString())
+        Text(' · ')
+          .fontSize(DT.FONT_LABEL)
+          .fontColor(DT.ACCENT_PURPLE_MEDIUM)
+          .fontWeight(FontWeight.Medium)
+        this.buildStatItem('模板', this.templateCount.toString())
+      }
+      .justifyContent(FlexAlign.Center)
+    }
+    .width('100%')
+    .padding({ left: DT.SPACE_LG, right: DT.SPACE_LG })
+  }
+
+  @Builder
+  buildStatItem(label: string, count: string) {
+    Text(label + ' ' + count)
+      .fontSize(DT.FONT_LABEL)
+      .fontColor('#5a5470')
+      .fontWeight(FontWeight.Medium)
+  }
+
+  // ── 搜索栏（参考笔记搜索.txt设计）──
+  @Builder
+  buildSearchBar() {
+    Stack() {
+      // 彩色阴影背景（用渐变模拟）
+      Column()
+        .width('100%')
+        .height(60)
+        .borderRadius(22)
+        .linearGradient({
+          angle: 135,
+          colors: [
+            ['rgba(196,181,253,0.6)', 0],
+            ['rgba(103,232,249,0.5)', 0.5],
+            ['rgba(196,181,253,0.6)', 1]
+          ]
+        })
+        .position({ x: 0, y: -6 })
+
+      // 搜索栏主体
+      Row({ space: 8 }) {
+        // 搜索图标
+        Text(I.SEARCH)
+          .fontFamily(I.FONT_FAMILY)
+          .fontSize(16)
+          .fontColor(this.searchFocused ? DT.ACCENT_PURPLE : DT.TEXT_MUTED)
+          .animation({ duration: 200 })
+
+        // 输入框
+        TextInput({ text: this.searchText, placeholder: '搜索笔记...' })
+          .fontSize(DT.FONT_BODY)
+          .fontColor(DT.TEXT_PRIMARY)
+          .placeholderColor(DT.TEXT_MUTED)
+          .backgroundColor(Color.Transparent)
+          .border({ width: 0 })
+          .layoutWeight(1)
+          .onFocus(() => { this.searchFocused = true })
+          .onBlur(() => { this.searchFocused = false })
+          .onChange((value: string) => {
+            this.searchText = value
+            this.performSearch()
+          })
+      }
+      .width('100%')
+      .height(48)
+      .padding({ left: 16, right: 16 })
+      .borderRadius(22)
+      .backgroundColor('rgba(255, 255, 255, 0.664)')
+      .position({ x: 0, y: 0 })
+    }
+    .width('90%')
+    .height(48)
+    .margin({ top: DT.SPACE_LG, bottom: DT.SPACE_MD })
+  }
+
+  // ── 最近卡片区 ──
+  @Builder
+  buildRecentCards() {
+    Column() {
+      // 标题行
+      Row() {
+        Text('最近卡片')
+          .fontSize(DT.FONT_SUBTITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(DT.TEXT_PRIMARY)
+        Blank()
+        Text('滑动浏览 →')
+          .fontSize(DT.FONT_CAPTION)
+          .fontColor(DT.TEXT_MUTED)
+      }
+      .width('90%')
+      .margin({ bottom: DT.SPACE_SM })
+      .padding({ left: DT.SPACE_LG, right: DT.SPACE_LG })
+
+      // 卡片横向滚轮
+      Scroll() {
+        Row({ space: 12 }) {
+          ForEach(PRESET_CARDS, (card: PresetCard, index: number) => {
+            this.buildSceneCard(card, index)
+          }, (card: PresetCard) => card.title)
+
+          ForEach(this.notes.slice(0, 7), (item: NoteListItem, index: number) => {
+            this.buildNoteCard(item, index + PRESET_CARDS.length)
+          }, (item: NoteListItem) => item.id.toString())
+        }
+        .padding({ left: DT.SPACE_LG, right: DT.SPACE_LG, bottom: 4 })
+      }
+      .width('100%')
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .scrollSnap({ snapAlign: ScrollSnapAlign.START })
+
+      // 圆点指示器
+      if (PRESET_CARDS.length > 0) {
+        Row({ space: 6 }) {
+          ForEach(PRESET_CARDS, (_: PresetCard, index: number) => {
+            Circle()
+              .width(index === this.currentIndex ? 8 : 6)
+              .height(index === this.currentIndex ? 8 : 6)
+              .fill(index === this.currentIndex ? DT.ACCENT_PURPLE : DT.BG_HOVER)
+              .animation({ duration: 300 })
+          })
+        }
+        .justifyContent(FlexAlign.Center)
+        .margin({ top: DT.SPACE_MD })
+      }
+    }
+    .width('100%')
+    .margin({ top: DT.SPACE_MD })
+  }
+
+  // ── v0风格场景卡片（图片+色罩+毛玻璃+内容）──
+  @Builder
+  buildSceneCard(card: PresetCard, index: number) {
+    Stack() {
+      // Layer 1 — 背景图片
+      Image(card.image)
+        .width('100%')
+        .height('100%')
+        .objectFit(ImageFit.Cover)
+        .brightness(0.6)
+
+      // Layer 2 — 色调叠加
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(card.overlay)
+
+      // Layer 3 — 毛玻璃
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('rgba(26, 26, 46, 0.35)')
+        .backgroundBlurStyle(BlurStyle.BACKGROUND_REGULAR, { scale: 2.0 })
+
+      // Layer 4 — 内容（底部对齐）
+      Column({ space: 6 }) {
+        Text(card.title)
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(DT.TEXT_PRIMARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+        Text(card.preview)
+          .fontSize(13)
+          .fontColor(DT.TEXT_SECONDARY)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .lineHeight(20)
+
+        Row() {
+          Text(card.time)
+            .fontSize(DT.FONT_LABEL)
+            .fontColor(DT.TEXT_MUTED)
+
+          Blank()
+
+          Text(card.tag)
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(DT.ACCENT_PURPLE)
+            .padding({ left: 10, right: 10, top: 2, bottom: 2 })
+            .borderRadius(DT.RADIUS_FULL)
+            .backgroundColor('rgba(196, 181, 253, 0.25)')
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .height('100%')
+      .padding(20)
+      .justifyContent(FlexAlign.End)
+    }
+    .width(280)
+    .height(180)
+    .borderRadius(DT.RADIUS_LG)
+    .clip(true)
+    .shadow({
+      radius: 32,
+      color: 'rgba(0, 0, 0, 0.3)',
+      offsetY: 8
+    })
+    .border({
+      width: 1,
+      color: 'rgba(196, 181, 253, 0.08)'
+    })
+    .animation({ duration: 500, curve: Curve.EaseOut })
+    .onClick(() => {
+      this.currentIndex = index
+      router.pushUrl({ url: 'pages/CardStudioPage' })
+    })
+  }
+
+  // ── 数据库笔记卡片（简化版）──
+  @Builder
+  buildNoteCard(item: NoteListItem, index: number) {
+    Column() {
+      Text(item.title || '无标题')
+        .fontSize(16)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(DT.TEXT_PRIMARY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+      Blank().height(8)
+
+      Text(item.summary || '暂无内容')
+        .fontSize(13)
+        .fontColor(DT.TEXT_SECONDARY)
+        .maxLines(3)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+      Blank()
+
+      Row() {
+        Text(item.formatDate())
+          .fontSize(DT.FONT_LABEL)
+          .fontColor(DT.TEXT_MUTED)
+        Blank()
+        Text('点击编辑 →')
+          .fontSize(DT.FONT_LABEL)
+          .fontColor(DT.ACCENT_PURPLE)
+      }
+      .width('100%')
+    }
+    .width(240)
+    .height(160)
+    .padding(DT.SPACE_MD)
+    .borderRadius(DT.RADIUS_LG)
+    .backgroundColor(DT.BG_CARD)
+    .border({ width: 1, color: 'rgba(196, 181, 253, 0.06)' })
+    .onClick(() => {
+      router.pushUrl({ url: 'pages/NoteEditorPage', params: { noteId: item.id } })
+    })
+  }
+
+  // ── 底部导航栏（v0毛玻璃+下划线指示器）──
+  @Builder
+  buildBottomNav() {
+    Row() {
+      this.buildTabItem(0, I.NOTE, '笔记')
+      this.buildTabItem(1, I.CARD, '卡片')
+      this.buildTabItem(2, I.MUSIC, '音乐')
+    }
+    .width('100%')
+    .height(DT.TAB_HEIGHT)
+    .justifyContent(FlexAlign.SpaceEvenly)
+    .alignItems(VerticalAlign.Center)
+    .padding({ bottom: 8 })
+    .backgroundColor('rgba(45, 43, 72, 0.6)')
+    .backgroundBlurStyle(BlurStyle.BACKGROUND_REGULAR, { scale: 2.0 })
+    .border({
+      width: 1,
+      color: 'rgba(255, 255, 255, 0.08)'
+    })
+    .shadow({
+      radius: 0,
+      color: 'rgba(255, 255, 255, 0.12)',
+      offsetX: 1,
+      offsetY: 1
+    })
+    .borderRadius({ topLeft: DT.RADIUS_LG, topRight: DT.RADIUS_LG })
+    .position({ x: 0, y: '100%' })
+    .translate({ x: 0, y: -DT.TAB_HEIGHT })
+  }
+
+  @Builder
+  buildTabItem(index: number, icon: string, label: string) {
+    Column({ space: 2 }) {
+      Text(icon)
+        .fontFamily(I.FONT_FAMILY)
+        .fontSize(22)
+        .fontColor(this.currentTab === index ? DT.ACCENT_PURPLE : DT.TEXT_SECONDARY)
+        .animation({ duration: 200 })
+
+      Text(label)
+        .fontSize(DT.FONT_LABEL)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.currentTab === index ? DT.ACCENT_PURPLE : DT.TEXT_MUTED)
+        .animation({ duration: 200 })
+    }
+    .padding({ left: DT.SPACE_MD, right: DT.SPACE_MD, top: 8, bottom: 8 })
+    .borderRadius(DT.RADIUS_FULL)
+    .backgroundColor(this.currentTab === index ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0)')
+    .scale({ x: this.currentTab === index ? 1.0 : 0.95, y: this.currentTab === index ? 1.0 : 0.95 })
+    .shadow({ radius: this.currentTab === index ? 20 : 0, color: this.currentTab === index ? 'rgba(196, 181, 253, 0.3)' : 'transparent' })
+    .animation({ duration: 300 })
+    .onClick(() => {
+      this.currentTab = index
+      if (index === 1) { router.pushUrl({ url: 'pages/CardOnboardingPage' }) }
+      else if (index === 2) { router.pushUrl({ url: 'pages/MusicPlayerPage' }) }
+    })
+  }
+}

@@ -1,0 +1,20 @@
+﻿{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "溢出笔记 - Markdown笔记转图文卡片"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "溢出笔记主页面"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "溢出笔记"
+    },
+    {
+      "name": "permission_save_image",
+      "value": "用于保存图文卡片到相册"
+    }
+  ]
+}

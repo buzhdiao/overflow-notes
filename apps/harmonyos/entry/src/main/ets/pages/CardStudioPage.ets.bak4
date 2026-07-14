@@ -1,0 +1,965 @@
+﻿﻿﻿/**
+ * 溢出笔记 — 卡片工作室 v5.0
+ * CardRenderer + 3 Tab 工具栏（背景/文字/尺寸）
+ */
+
+import { router, componentSnapshot, promptAction } from '@kit.ArkUI'
+import { DesignTokens as DT } from '../common/DesignTokens'
+import { IconTokens as I } from '../common/IconTokens'
+import { DatabaseHelper } from '../database/DatabaseHelper'
+import { photoAccessHelper } from '@kit.MediaLibraryKit'
+import { TemplateRegistry } from '../common/TemplateRegistry'
+import { ExportHelper } from '../utils/ExportHelper'
+import { abilityAccessCtrl } from '@kit.AbilityKit'
+import {
+  CardRenderer,
+  CARD_MODE_SCENE,
+  CARD_MODE_SOLID,
+  LAYOUT_CENTERED,
+  LAYOUT_LEFT_ALIGNED,
+  LAYOUT_IMAGE_TEXT,
+  LAYOUT_CODE_CARD,
+  LAYOUT_MINIMAL,
+  TEXT_ALIGN_LEFT,
+  TEXT_ALIGN_CENTER,
+  TEXT_ALIGN_RIGHT,
+  GRADIENT_TOP_BOTTOM,
+  GRADIENT_LEFT_RIGHT,
+  GRADIENT_DIAGONAL,
+  RATIO_XHS,
+  RATIO_DOUYIN,
+  RATIO_FRIENDS
+} from '../components/CardRenderer'
+import { FrostedTemplateSelector } from '../components/FrostedTemplateSelector'
+import { generatePalette, rgbToHex, hexToRgb, getColorName, ShadeResult } from '../utils/ColorUtils'
+
+interface Template { name: string; image: ResourceStr }
+interface SwatchPair { color1: string; color2: string }
+
+interface CardTemplate {
+  name: string;
+  emoji: string;
+  sceneImage: ResourceStr;
+  sceneImageIndex: number;  // 对应 TEMPLATES[] 索引，-1 表示纯渐变
+  overlayColor: string;
+  overlayOpacity: number;
+  layoutIndex: number;
+  swatchIndex: number;
+  gradientDir: number;
+  fontSize: number;
+  fontColorIndex: number;
+}
+
+const TEMPLATES: Template[] = [
+  { name: '樱花', image: $rawfile('scenes/cherry.png') },
+  { name: '城市', image: $rawfile('scenes/city.png') },
+  { name: '森林', image: $rawfile('scenes/forest.png') },
+  { name: '日落', image: $rawfile('scenes/sunset.png') },
+  { name: '极光', image: $rawfile('scenes/aurora.png') },
+  { name: '雨窗', image: $rawfile('scenes/rain.png') },
+  { name: '沙漠', image: $rawfile('scenes/desert.png') },
+  { name: '海滩', image: $rawfile('scenes/ocean.png') },
+  { name: '秋叶', image: $rawfile('scenes/autumn.png') },
+  { name: '山巅', image: $rawfile('scenes/mountain.png') },
+  { name: '道路', image: $rawfile('scenes/road.png') },
+  { name: '蝴蝶', image: $rawfile('scenes/butterfly.png') }
+]
+
+const SWATCHES: SwatchPair[] = [
+  { color1: '#c4b5fd', color2: '#67e8f9' },   // 0: 紫→青
+  { color1: '#f43f5e', color2: '#fbbf24' },   // 1: 红→金
+  { color1: '#1e1b4b', color2: '#f0abfc' },   // 2: 深紫→粉
+  { color1: '#065f46', color2: '#fbbf24' },   // 3: 深绿→金
+  { color1: '#1e293b', color2: '#67e8f9' },   // 4: 深蓝→青
+  { color1: '#f472b6', color2: '#818cf8' },   // 5: 粉→靛
+  { color1: '#f97316', color2: '#7c3aed' },   // 6: 橙→紫
+  { color1: '#064e3b', color2: '#f43f5e' },   // 7: 绿→红
+  { color1: '#312e81', color2: '#fbbf24' },   // 8: 靛→金
+  { color1: '#fbbf24', color2: '#0ea5e9' },   // 9: 金→蓝
+  { color1: '#164e63', color2: '#f0abfc' }    // 10: 青→粉
+]
+
+const LAYOUT_NAMES: string[] = ['经典居中', '左对齐', '图文混排', '代码卡片', '极简白']
+const FONT_WEIGHT_TITLE_LABELS: string[] = ['常规', '粗体', '加粗']
+const FONT_WEIGHT_CONTENT_LABELS: string[] = ['常规', '中等', '粗体']
+const TAB_LABELS: string[] = ['背景', '文字', '尺寸']
+const FONT_COLORS: string[] = ['#f0e6ff','#b8b0d0','#c4b5fd','#67e8f9','#fda4af','#fbbf24']
+const ALIGN_LABELS: string[] = ['左', '中', '右']
+
+interface SizeOption { label: string; ratio: number; w: number; h: number; desc: string }
+const SIZE_OPTIONS: SizeOption[] = [
+  { label: '小红书', ratio: RATIO_XHS, w: 1080, h: 1440, desc: '3:4' },
+  { label: '抖音', ratio: RATIO_DOUYIN, w: 1080, h: 1920, desc: '9:16' },
+  { label: '朋友圈', ratio: RATIO_FRIENDS, w: 1080, h: 1080, desc: '1:1' }
+]
+
+const GRAD_DIR_LABELS: string[] = ['↑↓', '←→', '↗↙']
+const GRAD_DIR_VALUES: number[] = [GRADIENT_TOP_BOTTOM, GRADIENT_LEFT_RIGHT, GRADIENT_DIAGONAL]
+
+const CARD_TEMPLATES: CardTemplate[] = [
+  {
+    name: 'Cherry Blossom', emoji: '🌸',
+    sceneImage: $rawfile('scenes/cherry.png'), sceneImageIndex: 0,
+    overlayColor: 'rgba(180, 160, 200, 0.25)', overlayOpacity: 0.25,
+    layoutIndex: LAYOUT_CENTERED, swatchIndex: 1, gradientDir: GRADIENT_DIAGONAL,
+    fontSize: 15, fontColorIndex: 0
+  },
+  {
+    name: 'City Neon', emoji: '🌃',
+    sceneImage: $rawfile('scenes/city.png'), sceneImageIndex: 1,
+    overlayColor: 'rgba(100, 140, 180, 0.25)', overlayOpacity: 0.2,
+    layoutIndex: LAYOUT_CODE_CARD, swatchIndex: 0, gradientDir: GRADIENT_DIAGONAL,
+    fontSize: 14, fontColorIndex: 3
+  },
+  {
+    name: 'Forest Breath', emoji: '🌿',
+    sceneImage: $rawfile('scenes/forest.png'), sceneImageIndex: 2,
+    overlayColor: 'rgba(100, 140, 120, 0.25)', overlayOpacity: 0.2,
+    layoutIndex: LAYOUT_CENTERED, swatchIndex: 3, gradientDir: GRADIENT_TOP_BOTTOM,
+    fontSize: 16, fontColorIndex: 0
+  },
+  {
+    name: 'Sunset Bridge', emoji: '🌅',
+    sceneImage: $rawfile('scenes/sunset.png'), sceneImageIndex: 3,
+    overlayColor: 'rgba(140, 130, 160, 0.25)', overlayOpacity: 0.25,
+    layoutIndex: LAYOUT_CENTERED, swatchIndex: 1, gradientDir: GRADIENT_DIAGONAL,
+    fontSize: 15, fontColorIndex: 5
+  },
+  {
+    name: 'Aurora', emoji: '🌌',
+    sceneImage: $rawfile('scenes/aurora.png'), sceneImageIndex: 4,
+    overlayColor: 'rgba(120, 140, 200, 0.25)', overlayOpacity: 0.2,
+    layoutIndex: LAYOUT_CENTERED, swatchIndex: 0, gradientDir: GRADIENT_DIAGONAL,
+    fontSize: 15, fontColorIndex: 2
+  },
+  {
+    name: 'Rain Window', emoji: '🌧️',
+    sceneImage: $rawfile('scenes/rain.png'), sceneImageIndex: 5,
+    overlayColor: 'rgba(120, 150, 190, 0.25)', overlayOpacity: 0.25,
+    layoutIndex: LAYOUT_LEFT_ALIGNED, swatchIndex: 2, gradientDir: GRADIENT_TOP_BOTTOM,
+    fontSize: 15, fontColorIndex: 0
+  },
+  {
+    name: 'Desert Dunes', emoji: '🏜️',
+    sceneImage: $rawfile('scenes/desert.png'), sceneImageIndex: 6,
+    overlayColor: 'rgba(160, 150, 130, 0.25)', overlayOpacity: 0.3,
+    layoutIndex: LAYOUT_LEFT_ALIGNED, swatchIndex: 1, gradientDir: GRADIENT_LEFT_RIGHT,
+    fontSize: 16, fontColorIndex: 5
+  },
+  {
+    name: 'Ocean', emoji: '🌊',
+    sceneImage: $rawfile('scenes/ocean.png'), sceneImageIndex: 7,
+    overlayColor: 'rgba(100, 140, 180, 0.25)', overlayOpacity: 0.25,
+    layoutIndex: LAYOUT_CENTERED, swatchIndex: 2, gradientDir: GRADIENT_TOP_BOTTOM,
+    fontSize: 14, fontColorIndex: 3
+  },
+  {
+    name: 'Autumn Maple', emoji: '🍂',
+    sceneImage: $rawfile('scenes/autumn.png'), sceneImageIndex: 8,
+    overlayColor: 'rgba(150, 130, 110, 0.25)', overlayOpacity: 0.25,
+    layoutIndex: LAYOUT_IMAGE_TEXT, swatchIndex: 1, gradientDir: GRADIENT_DIAGONAL,
+    fontSize: 15, fontColorIndex: 0
+  },
+  {
+    name: 'Mountain Peak', emoji: '⛰️',
+    sceneImage: $rawfile('scenes/mountain.png'), sceneImageIndex: 9,
+    overlayColor: 'rgba(130, 130, 170, 0.25)', overlayOpacity: 0.2,
+    layoutIndex: LAYOUT_CENTERED, swatchIndex: 0, gradientDir: GRADIENT_DIAGONAL,
+    fontSize: 15, fontColorIndex: 2
+  },
+  {
+    name: 'Forest Road', emoji: '🛣️',
+    sceneImage: $rawfile('scenes/road.png'), sceneImageIndex: 10,
+    overlayColor: 'rgba(100, 140, 130, 0.25)', overlayOpacity: 0.2,
+    layoutIndex: LAYOUT_LEFT_ALIGNED, swatchIndex: 3, gradientDir: GRADIENT_TOP_BOTTOM,
+    fontSize: 15, fontColorIndex: 0
+  },
+  {
+    name: 'Butterfly Minimal', emoji: '🦋',
+    sceneImage: $rawfile('scenes/butterfly.png'), sceneImageIndex: 11,
+    overlayColor: 'rgba(120, 120, 140, 0.25)', overlayOpacity: 0.2,
+    layoutIndex: LAYOUT_MINIMAL, swatchIndex: 4, gradientDir: GRADIENT_TOP_BOTTOM,
+    fontSize: 16, fontColorIndex: 0
+  }
+]
+
+@Entry
+@Component
+struct CardStudioPage {
+  @State templateIndex: number = 0
+  @State swatchIndex: number = 0
+  @State layoutIndex: number = LAYOUT_CENTERED
+  @State fontSize: number = 14
+  @State title: string = ''
+  @State content: string = ''
+  @State author: string = '@SMALLLUO'
+  @State exportStatus: string = ''
+  @State activeTab: number = 0
+  @State sizeIndex: number = 0
+  @State fontColorIndex: number = 0
+  @State textAlignValue: number = TEXT_ALIGN_LEFT
+  @State gradientDirValue: number = GRADIENT_DIAGONAL
+  @State customColor1: string = '#c4b5fd'
+  @State customColor2: string = '#67e8f9'
+  @State useCustomColor: boolean = false
+  @State customImageUri: string = ''
+  @State isCustomImage: boolean = false
+  @State selectedTemplateIndex: number = -1  // -1 = 自由组合模式
+  @State showTemplateDialog: boolean = false
+  @State templateBtnPressed: boolean = false
+  @State lineHeightValue: number = 1.8
+  @State titleWeightValue: number = 1
+  @State contentWeightValue: number = 0
+  @State enableTextShadow: boolean = false
+  @State paletteR: number = 116
+  @State paletteG: number = 36
+  @State paletteB: number = 209
+  @State showPalette: boolean = false
+  @State customFontColor: string = '#7424D1'
+  @State useCustomFontColor: boolean = false
+  @State showExportDialog: boolean = false
+  @State exportChunkCount: number = 0
+  @State exportChunks: string[] = []
+  @State renderKey: number = 0
+  @State paletteAlgorithm: string = 'tailwind'
+
+  private noteId: number = -1
+  private db = DatabaseHelper.getInstance()
+  private templateRegistry = TemplateRegistry.getInstance()
+
+  // 纯白极简模板：无场景图，用纯渐变模式
+  get isSolidMode(): boolean {
+    return this.selectedTemplateIndex >= 0 &&
+      CARD_TEMPLATES[this.selectedTemplateIndex].sceneImageIndex === -1
+  }
+
+  aboutToAppear(): void {
+    const params = router.getParams() as Record<string, Object>
+    if (params && params['noteId']) {
+      this.noteId = Number(params['noteId'])
+      this.loadNote()
+    } else {
+      this.title = '我的第一篇笔记'
+      this.content = '在安静的夜晚，伴着轻柔的音乐写下今天的灵感。'
+    }
+  }
+
+  async loadNote(): Promise<void> {
+    try {
+      const note = await this.db.getNote(this.noteId)
+      if (note) {
+        this.title = note.title
+        this.content = note.content.replace(/[#*`>\-\[\]()!_~]/g, '').trim()
+      }
+    } catch (e) {
+      console.error('[CardStudio] loadNote error:', JSON.stringify(e))
+    }
+  }
+
+  build() {
+    Stack() {
+      // 页面背景：响应当前状态
+      // 有模板时用图片；自由模式下用渐变色
+      if (this.selectedTemplateIndex < 0) {
+        // 渐变模式：显示渐变色作为背景
+        Column().width('100%').height('100%')
+          .linearGradient({
+            direction: this.gradientDirValue === GRADIENT_TOP_BOTTOM ? GradientDirection.Bottom : (this.gradientDirValue === GRADIENT_LEFT_RIGHT ? GradientDirection.Right : GradientDirection.RightBottom),
+            colors: [
+              [this.useCustomColor ? this.customColor1 : SWATCHES[this.swatchIndex >= 0 ? this.swatchIndex : 0].color1, 0.0],
+              [this.useCustomColor ? this.customColor2 : SWATCHES[this.swatchIndex >= 0 ? this.swatchIndex : 0].color2, 1.0]
+            ]
+          })
+          .brightness(0.8)
+      } else {
+        // 图片模式：显示模糊背景图
+        Image(this.isCustomImage ? this.customImageUri : TEMPLATES[this.templateIndex].image)
+          .width('130%').height('130%')
+          .objectFit(ImageFit.Cover)
+          .scale({ x: 1.2, y: 1.2 })
+          .blur(80).brightness(1.3)
+          .position({ x: '-15%', y: '-15%' })
+      }
+
+      // 半透明暗化层（渐变模式下更亮，图片模式下正常）
+      Column().width('100%').height('100%')
+        .backgroundColor(this.selectedTemplateIndex < 0 ? 'rgba(10, 10, 20, 0.25)' : 'rgba(10, 10, 20, 0.45)')
+      Scroll() {
+        Column() {
+          this.buildHeader()
+          this.buildTemplateButton()
+          this.buildCardPreview()
+          this.buildBottomToolbar()
+        }.width('100%')
+      }.width('100%').height('100%').scrollBar(BarState.Off)
+
+      // 模板预览弹窗（原生磨砂玻璃选择器）
+      FrostedTemplateSelector({
+        visible: this.showTemplateDialog,
+        selectedIndex: this.selectedTemplateIndex >= 0 ? this.selectedTemplateIndex : 0,
+        title: this.title,
+        body: this.content,
+        author: this.author,
+        onConfirm: (index: number) => {
+          this.applyTemplate(index)
+          this.showTemplateDialog = false
+        },
+        onFreeMode: () => {
+          this.selectedTemplateIndex = -1
+          this.showTemplateDialog = false
+        },
+        onClose: () => {
+          this.showTemplateDialog = false
+        }
+      })
+
+      // ═══ 导出确认弹窗 ═══
+      if (this.showExportDialog) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('rgba(0, 0, 0, 0.5)')
+          .position({ x: 0, y: 0 })
+          .onClick(() => { this.showExportDialog = false })
+
+        Column() {
+          Text('导出确认')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#f0e6ff')
+            .margin({ bottom: 16 })
+
+          Text('卡片导出文字上限为 400 字，超出部分将生成额外卡片。')
+            .fontSize(14)
+            .fontColor('#b8b0d0')
+            .textAlign(TextAlign.Center)
+            .margin({ bottom: 8 })
+
+          Text('本次导出将为您生成 ' + this.exportChunkCount + ' 张卡片')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#67e8f9')
+            .margin({ bottom: 24 })
+
+          Row({ space: 12 }) {
+            Button('取消')
+              .width(100).height(40)
+              .borderRadius(20)
+              .fontSize(14)
+              .fontColor('#b8b0d0')
+              .backgroundColor('rgba(255,255,255,0.1)')
+              .onClick(() => { this.showExportDialog = false })
+
+            Button('确认导出')
+              .width(100).height(40)
+              .borderRadius(20)
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#1a1a2e')
+              .linearGradient({
+                direction: GradientDirection.Right,
+                colors: [['#c4b5fd', 0.0], ['#67e8f9', 1.0]]
+              })
+              .onClick(() => { this.doExport(this.exportChunks) })
+          }
+        }
+        .width(280)
+        .padding(24)
+        .borderRadius(20)
+        .backgroundColor('rgba(30, 27, 60, 0.95)')
+        .backgroundBlurStyle(BlurStyle.BACKGROUND_ULTRA_THICK, { scale: 4.0 })
+        .shadow({ radius: 32, color: 'rgba(0, 0, 0, 0.4)', offsetY: 8 })
+        .border({ width: 1, color: 'rgba(196, 181, 253, 0.2)' })
+        .position({ x: '50%', y: '50%' })
+        .translate({ x: '-50%', y: '-50%' })
+      }
+    }.width('100%').height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM],[SafeAreaEdge.TOP,SafeAreaEdge.BOTTOM])
+  }
+
+  @Builder buildHeader() {
+    Row() {
+      Button() { Text(I.ARROW_LEFT).fontFamily(I.FONT_FAMILY).fontSize(20).fontColor('#b8b0d0') }
+      .backgroundColor(Color.Transparent).onClick(() => router.back())
+      Blank()
+      Text('卡片工作室').fontSize(18).fontWeight(FontWeight.Bold).fontColor('#f0e6ff')
+      Blank()
+    }.width('100%').height(56).padding({left:16,right:16,top:12})
+  }
+
+  // ── 彩虹渐变「选择模板」按钮（Header 和卡片之间）──
+  @Builder buildTemplateButton() {
+    Row() {
+      Stack() {
+        Column().width('100%').height('100%').borderRadius(20)
+          .linearGradient({
+            angle: 32,
+            colors: [['#03a9f4', 0.0], ['#f441a5', 0.33], ['#ffeb3b', 0.66], ['#03a9f4', 1.0]]
+          })
+        Text('选择模板').fontSize(13).fontWeight(FontWeight.Bold)
+          .fontColor(this.templateBtnPressed ? '#ffffff' : '#1a1a2e')
+          .padding({ left: 20, right: 20, top: 8, bottom: 8 })
+          .borderRadius(20)
+          .backgroundColor(this.templateBtnPressed ? 'rgba(0,0,0,0)' : 'rgba(255,255,255,0.5)')
+          .animation({ duration: 200 })
+      }
+      .height(36).borderRadius(20).clip(true)
+      .opacity(this.templateBtnPressed ? 1.0 : 0.45)
+      .animation({ duration: 200 })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) this.templateBtnPressed = true
+        else if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.templateBtnPressed = false
+      })
+      .onClick(() => { this.showTemplateDialog = true })
+    }.width('100%').padding({ left: 24, right: 24, top: 8, bottom: 8 })
+  }
+
+  @Builder buildCardPreview() {
+    Column() {
+      ForEach([this.renderKey], (_key: number) => {
+        CardRenderer({
+          mode: this.isSolidMode ? CARD_MODE_SOLID : CARD_MODE_SCENE,
+          sceneImage: this.isSolidMode ? '' : (this.isCustomImage ? this.customImageUri : TEMPLATES[this.templateIndex].image),
+          gradientStart: this.useCustomColor ? this.customColor1 : SWATCHES[this.swatchIndex >= 0 ? this.swatchIndex : 0].color1,
+          gradientEnd: this.useCustomColor ? this.customColor2 : SWATCHES[this.swatchIndex >= 0 ? this.swatchIndex : 0].color2,
+          overlayColor: this.useCustomColor ? this.customColor1 : SWATCHES[this.swatchIndex >= 0 ? this.swatchIndex : 0].color1,
+          overlayOpacity: this.selectedTemplateIndex >= 0
+            ? CARD_TEMPLATES[this.selectedTemplateIndex].overlayOpacity : 0.3,
+          cardRatio: SIZE_OPTIONS[this.sizeIndex].ratio,
+          template: this.layoutIndex,
+          title: this.title,
+          content: this.content,
+          author: this.author,
+          fontSize: this.fontSize,
+          fontColor: this.useCustomFontColor ? this.customFontColor : FONT_COLORS[this.fontColorIndex],
+          textAlign: this.textAlignValue,
+          gradientDir: this.gradientDirValue,
+          frostedMode: this.selectedTemplateIndex >= 0,
+          lineHeightMultiplier: this.lineHeightValue,
+          titleWeight: this.titleWeightValue,
+          contentWeight: this.contentWeightValue,
+          enableTextShadow: this.enableTextShadow,
+          snapshotId: 'cardRendererInner'
+        })
+      }, (key: number) => key.toString())
+    }
+    .width('90%')
+    .margin({ top: 8 })
+    .id('cardRendererSnapshot')
+  }
+
+  @Builder buildBottomToolbar() {
+    Column() {
+      this.buildTabBar()
+      this.buildTabContent()
+    }.width('100%').padding({left:16,right:16,top:8,bottom:24})
+    .backgroundColor('rgba(255, 255, 255, 0.08)')
+    .backgroundBlurStyle(BlurStyle.BACKGROUND_THICK, { scale: 3.0 })
+    .border({ width: { top: 1 }, color: 'rgba(255, 255, 255, 0.15)' })
+    .borderRadius({topLeft:16,topRight:16})
+  }
+
+  @Builder buildTabBar() {
+    Row({space:0}) {
+      ForEach(TAB_LABELS, (label:string, i:number) => {
+        Column() {
+          Text(label).fontSize(13)
+            .fontWeight(this.activeTab===i?FontWeight.Bold:FontWeight.Normal)
+            .fontColor(this.activeTab===i?DT.ACCENT_PURPLE:'#b8b0d0')
+            .padding({left:16,right:16,top:8,bottom:4})
+          if (this.activeTab===i) {
+            Row().width(24).height(3).borderRadius(1.5)
+              .backgroundColor(DT.ACCENT_PURPLE).animation({duration:200})
+          }
+        }.onClick(()=>{this.activeTab=i})
+      })
+    }.width('100%').justifyContent(FlexAlign.SpaceAround)
+  }
+
+  @Builder buildTabContent() {
+    Scroll() {
+      if (this.activeTab===0) { this.buildTabBackground() }
+      else if (this.activeTab===1) { this.buildTabText() }
+      else { this.buildTabSize() }
+    }.width('100%').height(200).scrollBar(BarState.Off).animation({duration:200})
+  }
+
+  @Builder buildTabBackground() {
+    Column() {
+      this.buildSectionLabel('场景模板')
+      Scroll() {
+        Row({space:6}) {
+          ForEach(TEMPLATES, (t:Template,i:number)=>{this.buildTemplateThumb(t,i)},(t:Template)=>t.name)
+                  // 自定义图片按钮
+          Column() {
+            Text('+').fontSize(20).fontColor('#b8b0d0').fontWeight(FontWeight.Lighter)
+            Text('自定义').fontSize(8).fontColor('#b8b0d0').margin({top:2})
+          }
+          .width(56).height(72).borderRadius(8)
+          .backgroundColor('rgba(196,181,253,0.08)')
+          .border({width:1,color:'rgba(196,181,253,0.2)',style:BorderStyle.Dashed})
+          .justifyContent(FlexAlign.Center)
+          .onClick(()=>{this.pickCustomImage()})
+        }
+        .padding({top:6,bottom:4})
+      }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+
+      this.buildSectionLabel('排版模板')
+      Row({space:6}) {
+        ForEach(LAYOUT_NAMES, (name:string,i:number)=>{
+          Text(name).fontSize(11)
+            .fontWeight(this.layoutIndex===i?FontWeight.Bold:FontWeight.Normal)
+            .fontColor(this.layoutIndex===i?DT.ACCENT_PURPLE:'#b8b0d0')
+            .padding({left:10,right:10,top:5,bottom:5}).borderRadius(DT.RADIUS_FULL)
+            .backgroundColor(this.layoutIndex===i?'rgba(196,181,253,0.15)':'transparent')
+            .onClick(()=>{this.layoutIndex=i; this.selectedTemplateIndex=-1})
+        })
+      }.margin({top:6})
+
+      this.buildSectionLabel('渐变配色')
+      Scroll() {
+        Row({space:8}) {
+          ForEach(SWATCHES, (s:SwatchPair,i:number)=>{this.buildSwatchDot(s,i)})
+        }
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').margin({top:6})
+
+      this.buildSectionLabel('渐变方向')
+      Row({space:6}) {
+        ForEach(GRAD_DIR_LABELS, (label:string,i:number)=>{
+          Text(label).fontSize(11)
+            .fontWeight(this.gradientDirValue===GRAD_DIR_VALUES[i]?FontWeight.Bold:FontWeight.Normal)
+            .fontColor(this.gradientDirValue===GRAD_DIR_VALUES[i]?DT.ACCENT_PURPLE:'#b8b0d0')
+            .padding({left:10,right:10,top:5,bottom:5}).borderRadius(DT.RADIUS_FULL)
+            .backgroundColor(this.gradientDirValue===GRAD_DIR_VALUES[i]?'rgba(196,181,253,0.15)':'transparent')
+            .onClick(()=>{this.gradientDirValue=GRAD_DIR_VALUES[i]; this.selectedTemplateIndex=-1})
+        })
+      }.margin({top:6})
+
+      // 自定义渐变色 — 调色盘
+      this.buildSectionLabel('自定义渐变')
+      Column() {
+        // 预览 + HEX
+        Row({space:10}) {
+          Column().width(36).height(36).borderRadius(18)
+            .backgroundColor(this.customColor1)
+            .shadow({radius:4,color:'rgba(0,0,0,0.2)',offsetY:1})
+          Text(this.customColor1.toUpperCase())
+            .fontSize(14).fontFamily('monospace').fontWeight(FontWeight.Bold)
+            .fontColor(DT.TEXT_PRIMARY)
+        }.width('100%')
+
+        // RGB 三滑块
+        Row({space:8}) {
+          Text('R').fontSize(11).fontColor('#f43f5e').fontWeight(FontWeight.Bold).width(16)
+          Slider({value:this.paletteR,min:0,max:255,step:1})
+            .blockColor('#f43f5e').trackColor('#4a4670')
+            .selectedColor('#f43f5e').trackThickness(3).layoutWeight(1)
+            .onChange((v:number)=>{this.paletteR=v})
+          Text(this.paletteR.toString()).fontSize(11).fontColor('#b8b0d0').width(30).textAlign(TextAlign.Center)
+        }.width('100%').margin({top:8})
+
+        Row({space:8}) {
+          Text('G').fontSize(11).fontColor('#22c55e').fontWeight(FontWeight.Bold).width(16)
+          Slider({value:this.paletteG,min:0,max:255,step:1})
+            .blockColor('#22c55e').trackColor('#4a4670')
+            .selectedColor('#22c55e').trackThickness(3).layoutWeight(1)
+            .onChange((v:number)=>{this.paletteG=v})
+          Text(this.paletteG.toString()).fontSize(11).fontColor('#b8b0d0').width(30).textAlign(TextAlign.Center)
+        }.width('100%').margin({top:4})
+
+        Row({space:8}) {
+          Text('B').fontSize(11).fontColor('#3b82f6').fontWeight(FontWeight.Bold).width(16)
+          Slider({value:this.paletteB,min:0,max:255,step:1})
+            .blockColor('#3b82f6').trackColor('#4a4670')
+            .selectedColor('#3b82f6').trackThickness(3).layoutWeight(1)
+            .onChange((v:number)=>{this.paletteB=v})
+          Text(this.paletteB.toString()).fontSize(11).fontColor('#b8b0d0').width(30).textAlign(TextAlign.Center)
+        }.width('100%').margin({top:4})
+
+        // 色阶预览
+        Text(getColorName(this.paletteR,this.paletteG,this.paletteB) + ' 色阶')
+          .fontSize(11).fontColor('#b8b0d0').width('100%').margin({top:10,bottom:4})
+
+        Scroll() {
+          Row({space:4}) {
+            ForEach(this.buildPaletteShades(), (shade:ShadeResult,idx:number) => {
+              Column() {
+                Text(shade.shade.toString())
+                  .fontSize(8).fontColor(shade.isLight?'#6b7280':'#ffffff')
+                Text(shade.hex)
+                  .fontSize(7).fontFamily('monospace').fontColor(shade.isLight?'#6b7280':'#ffffff')
+              }
+              .width(32).height(48)
+              .backgroundColor(shade.hex)
+              .borderRadius(6)
+              .justifyContent(FlexAlign.End)
+              .alignItems(HorizontalAlign.Center)
+              .padding({bottom:4})
+              .onClick(()=>{
+                this.customColor1 = shade.hex
+                const shades = this.buildPaletteShades()
+                if (idx > 0) {
+                  this.customColor2 = shades[idx - 1].hex
+                } else if (idx < shades.length - 1) {
+                  this.customColor2 = shades[idx + 1].hex
+                } else {
+                  this.customColor2 = shade.hex
+                }
+                this.useCustomColor = true
+                this.swatchIndex = -1
+                this.selectedTemplateIndex = -1
+              })
+            })
+          }
+        }
+        .scrollable(ScrollDirection.Horizontal)
+        .scrollBar(BarState.Off)
+        .width('100%')
+        .margin({top:4})
+      }
+      .width('100%').padding({top:8,bottom:8,left:12,right:12})
+      .borderRadius(DT.RADIUS_MD)
+      .backgroundColor('rgba(45,43,72,0.3)')
+      .margin({top:6})
+    }.width('100%')
+  }
+
+  @Builder buildTabText() {
+    Column() {
+      TextInput({text:this.title,placeholder:'卡片标题'}).fontSize(15)
+        .fontColor(DT.TEXT_PRIMARY).placeholderColor('#b8b0d0')
+        .backgroundColor(DT.BG_INPUT).borderRadius(DT.RADIUS_SM).padding(12)
+        .width('100%').onChange((value:string)=>{this.title=value})
+
+      TextInput({text:this.content,placeholder:'卡片正文内容...'}).fontSize(14)
+        .fontColor(DT.TEXT_PRIMARY).placeholderColor('#b8b0d0')
+        .backgroundColor(DT.BG_INPUT).borderRadius(DT.RADIUS_SM).padding(12)
+        .width('100%').height(56).margin({top:8})
+        .maxLength(10000)
+        .onChange((value:string)=>{this.content=value})
+
+      Row() {
+        Text(this.content.length + '/10000')
+          .fontSize(11)
+          .fontColor(this.content.length > 9500 ? '#ff6b6b' : '#b8b0d0')
+        Blank()
+        if (this.content.length > 350) {
+          Text('导出将生成 ' + this.splitText(this.content, 400).length + ' 张卡片')
+            .fontSize(11)
+            .fontColor('#67e8f9')
+        }
+      }
+      .width('100%')
+      .margin({top:4})
+
+      TextInput({text:this.author,placeholder:'署名'}).fontSize(14)
+        .fontColor(DT.TEXT_PRIMARY).placeholderColor('#b8b0d0')
+        .backgroundColor(DT.BG_INPUT).borderRadius(DT.RADIUS_SM).padding(12)
+        .width('100%').margin({top:8}).onChange((value:string)=>{this.author=value})
+
+      Row({space:8}) {
+        Text('A').fontSize(11).fontColor('#b8b0d0')
+        Slider({value:this.fontSize,min:12,max:24,step:1})
+          .blockColor(DT.ACCENT_PURPLE).trackColor('#4a4670')
+          .selectedColor(DT.ACCENT_PURPLE).trackThickness(3).layoutWeight(1)
+          .onChange((value:number)=>{this.fontSize=value; this.selectedTemplateIndex=-1})
+        Text('A').fontSize(15).fontColor('#b8b0d0')
+        Text(this.fontSize.toString()).fontSize(11).fontColor('#b8b0d0').width(24).textAlign(TextAlign.Center)
+      }.width('100%').margin({top:10})
+
+      Text('字体颜色').fontSize(11).fontColor('#b8b0d0').width('100%').margin({top:10,bottom:4})
+      Row({space:6}) {
+        ForEach(FONT_COLORS, (color:string,i:number)=>{
+          Stack() {
+            Column().width(26).height(26).borderRadius(13).backgroundColor(color)
+              .border({width:this.fontColorIndex===i?2:0,color:DT.ACCENT_PURPLE})
+            if (this.fontColorIndex===i) {
+              Text('✓').fontSize(11).fontColor('#1a1a2e').fontWeight(FontWeight.Bold)
+            }
+          }.onClick(()=>{this.fontColorIndex=i; this.useCustomFontColor=false; this.selectedTemplateIndex=-1})
+        })
+      }.width('100%').margin({top:10})
+
+      Row({space:8}) {
+        Text('对齐').fontSize(11).fontColor('#b8b0d0')
+        ForEach(ALIGN_LABELS, (label:string,i:number)=>{
+          Text(label).fontSize(13)
+            .fontColor(this.textAlignValue===i?DT.ACCENT_PURPLE:'#b8b0d0')
+            .fontWeight(this.textAlignValue===i?FontWeight.Bold:FontWeight.Normal)
+            .padding({left:12,right:12,top:6,bottom:6}).borderRadius(DT.RADIUS_SM)
+            .backgroundColor(this.textAlignValue===i?'rgba(196,181,253,0.15)':'transparent')
+            .onClick(()=>{this.textAlignValue=i; this.selectedTemplateIndex=-1})
+        })
+      }.width('100%').margin({top:10})
+
+      // ── 行间距 ──
+      Row({space:8}) {
+        Text('行距').fontSize(11).fontColor('#b8b0d0')
+        Slider({value:this.lineHeightValue,min:1.2,max:2.5,step:0.1})
+          .blockColor(DT.ACCENT_PURPLE).trackColor('#4a4670')
+          .selectedColor(DT.ACCENT_PURPLE).trackThickness(3).layoutWeight(1)
+          .onChange((value:number)=>{this.lineHeightValue=value; this.selectedTemplateIndex=-1})
+        Text(this.lineHeightValue.toFixed(1)).fontSize(11).fontColor('#b8b0d0').width(28).textAlign(TextAlign.Center)
+      }.width('100%').margin({top:10})
+
+      // ── 标题字重 ──
+      Text('标题字重').fontSize(11).fontColor('#b8b0d0').width('100%').margin({top:10,bottom:4})
+      Row({space:6}) {
+        ForEach(FONT_WEIGHT_TITLE_LABELS, (label:string,i:number)=>{
+          Text(label).fontSize(11)
+            .fontWeight(this.titleWeightValue===i?FontWeight.Bold:FontWeight.Normal)
+            .fontColor(this.titleWeightValue===i?DT.ACCENT_PURPLE:'#b8b0d0')
+            .padding({left:12,right:12,top:5,bottom:5}).borderRadius(DT.RADIUS_FULL)
+            .backgroundColor(this.titleWeightValue===i?'rgba(196,181,253,0.15)':'transparent')
+            .onClick(()=>{this.titleWeightValue=i; this.selectedTemplateIndex=-1})
+        })
+      }.width('100%')
+
+      // ── 正文字重 ──
+      Text('正文字重').fontSize(11).fontColor('#b8b0d0').width('100%').margin({top:10,bottom:4})
+      Row({space:6}) {
+        ForEach(FONT_WEIGHT_CONTENT_LABELS, (label:string,i:number)=>{
+          Text(label).fontSize(11)
+            .fontWeight(this.contentWeightValue===i?FontWeight.Bold:FontWeight.Normal)
+            .fontColor(this.contentWeightValue===i?DT.ACCENT_PURPLE:'#b8b0d0')
+            .padding({left:12,right:12,top:5,bottom:5}).borderRadius(DT.RADIUS_FULL)
+            .backgroundColor(this.contentWeightValue===i?'rgba(196,181,253,0.15)':'transparent')
+            .onClick(()=>{this.contentWeightValue=i; this.selectedTemplateIndex=-1})
+        })
+      }.width('100%')
+
+      // ── 文字阴影 ──
+      Row({space:8}) {
+        Text('文字阴影').fontSize(11).fontColor('#b8b0d0')
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.enableTextShadow })
+          .selectedColor(DT.ACCENT_PURPLE).switchPointColor('#ffffff')
+          .onChange((isOn:boolean)=>{this.enableTextShadow=isOn; this.selectedTemplateIndex=-1})
+      }.width('100%').margin({top:10})
+    }.width('100%')
+  }
+
+  @Builder buildTabSize() {
+    Column() {
+      ForEach(SIZE_OPTIONS, (opt:SizeOption,i:number)=>{
+        Row() {
+          Column() {
+            Text(opt.label).fontSize(14).fontWeight(FontWeight.Bold).fontColor(DT.TEXT_PRIMARY)
+            Text(opt.desc+'  '+opt.w+'x'+opt.h).fontSize(11).fontColor('#b8b0d0')
+          }.alignItems(HorizontalAlign.Start)
+          Blank()
+          if (i===this.sizeIndex) {
+            Text('✓').fontSize(14).fontColor(DT.ACCENT_PURPLE).fontWeight(FontWeight.Bold)
+          }
+        }.width('100%').padding({left:14,right:14,top:10,bottom:10}).borderRadius(DT.RADIUS_SM)
+        .backgroundColor(i===this.sizeIndex?'rgba(196,181,253,0.08)':DT.BG_INPUT)
+        .margin({top:i===0?0:6})
+        .onClick(()=>{this.sizeIndex=i})
+      })
+
+      Button() {
+        Text('导出卡片').fontSize(14).fontWeight(FontWeight.Bold).fontColor('#1a1a2e')
+      }.width('100%').height(48).borderRadius(24).backgroundColor(DT.ACCENT_PURPLE)
+      .shadow({radius:12,color:'rgba(196,181,253,0.25)',offsetY:2})
+      .margin({top:14}).onClick(()=>{this.exportCard()})
+
+      if (this.exportStatus) {
+        Text(this.exportStatus).fontSize(12).fontColor('#b8b0d0').margin({top:6})
+      }
+    }.width('100%')
+  }
+
+  @Builder buildSectionLabel(label:string) {
+    Text(label).fontSize(11).fontColor('#b8b0d0').width('100%').margin({top:8,bottom:2})
+  }
+
+  @Builder buildTemplateThumb(t:Template, i:number) {
+    Stack() {
+      Image(t.image).width('100%').height('100%').objectFit(ImageFit.Cover)
+      Text(t.name).fontSize(9).fontWeight(FontWeight.Medium).fontColor('#f0e6ff')
+        .width('100%').textAlign(TextAlign.Center).padding({top:4,bottom:4})
+        .linearGradient({angle:0,
+          colors:[['rgba(26,26,46,0.9)',0.0],['transparent',1.0]]})
+        .position({x:0,y:'100%'}).translate({x:0,y:-20})
+    }.width(56).height(72).borderRadius(8).clip(true)
+    .border({width:2,color:this.templateIndex===i?DT.ACCENT_PURPLE:'transparent'})
+    .scale({x:this.templateIndex===i?1.05:1.0,y:this.templateIndex===i?1.05:1.0})
+    .animation({duration:200}).onClick(()=>{this.templateIndex=i; this.isCustomImage=false; this.selectedTemplateIndex=-1})
+  }
+
+
+  // ── 应用模板 ──
+  // ── 调色盘色阶生成 ──
+  buildPaletteShades(): ShadeResult[] {
+    return generatePalette(this.paletteR, this.paletteG, this.paletteB, 0, 11, this.paletteAlgorithm)
+  }
+
+  applyTemplate(index:number): void {
+    const tmpl = CARD_TEMPLATES[index]
+    this.selectedTemplateIndex = index
+    this.templateIndex = tmpl.sceneImageIndex >= 0 ? tmpl.sceneImageIndex : 0
+    this.swatchIndex = tmpl.swatchIndex
+    this.layoutIndex = tmpl.layoutIndex
+    this.fontSize = tmpl.fontSize
+    this.fontColorIndex = tmpl.fontColorIndex
+    this.gradientDirValue = tmpl.gradientDir
+    this.isCustomImage = false
+    this.lineHeightValue = 1.8
+    this.titleWeightValue = 1
+    this.contentWeightValue = 0
+    this.enableTextShadow = false
+    this.useCustomFontColor = false
+    this.customFontColor = '#7424D1'
+    this.paletteR = 116
+    this.paletteG = 36
+    this.paletteB = 209
+
+    // 记录模板使用（用于最近使用功能）
+    this.templateRegistry.recordUsage(tmpl.name)
+  }
+
+
+  @Builder buildSwatchDot(s:SwatchPair, i:number) {
+    Stack() {
+      Column().width(30).height(30).borderRadius(15)
+        .linearGradient({direction: this.gradientDirValue === GRADIENT_TOP_BOTTOM ? GradientDirection.Bottom : (this.gradientDirValue === GRADIENT_LEFT_RIGHT ? GradientDirection.Right : GradientDirection.RightBottom), colors:[[s.color1,0.0],[s.color2,1.0]]})
+      if (this.swatchIndex===i && !this.useCustomColor) {
+        Text('✓').fontSize(13).fontColor('#1a1a2e').fontWeight(FontWeight.Bold)
+      }
+    }.onClick(()=>{this.swatchIndex=i; this.useCustomColor=false; this.selectedTemplateIndex=-1})
+  }
+
+
+  async pickCustomImage(): Promise<void> {
+    try {
+      const photoPicker = new photoAccessHelper.PhotoViewPicker()
+      const result = await photoPicker.select({
+        MIMEType: photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE,
+        maxSelectNumber: 1
+      })
+      if (result && result.photoUris && result.photoUris.length > 0) {
+        this.customImageUri = result.photoUris[0]
+        this.isCustomImage = true
+        this.selectedTemplateIndex = -1
+      }
+    } catch (e) {
+      console.error('[CardStudio] pickCustomImage error:', JSON.stringify(e))
+    }
+  }
+
+  async requestPhotoPermission(): Promise<boolean> {
+    try {
+      const context = getContext()
+      const atManager = abilityAccessCtrl.createAtManager()
+      const result = await atManager.requestPermissionsFromUser(
+        context,
+        ['ohos.permission.WRITE_IMAGEVIDEO', 'ohos.permission.READ_IMAGEVIDEO']
+      )
+      return result.authResults[0] === 0
+    } catch (e) {
+      console.error('[CardStudio] permission request error:', JSON.stringify(e))
+      return false
+    }
+  }
+
+  // 文本分段（每段最多 maxLen 字，按段落→句子→逗号分割）
+  splitText(text: string, maxLen: number): string[] {
+    if (text.length <= maxLen) return [text]
+    const result: string[] = []
+    let remaining = text
+    while (remaining.length > 0) {
+      if (remaining.length <= maxLen) {
+        result.push(remaining)
+        break
+      }
+      // 在 maxLen 范围内找最佳断点
+      let cut = -1
+      const searchArea = remaining.substring(0, maxLen)
+      // 优先按段落分
+      const paraIdx = searchArea.lastIndexOf('\n\n')
+      if (paraIdx > maxLen * 0.3) { cut = paraIdx + 2 }
+      if (cut < 0) {
+        // 按句号分
+        const patterns = ['。', '！', '？', '. ', '! ', '? ']
+        for (const p of patterns) {
+          const idx = searchArea.lastIndexOf(p)
+          if (idx > maxLen * 0.3) { cut = idx + p.length; break }
+        }
+      }
+      if (cut < 0) {
+        // 按逗号/换行分
+        const patterns = ['，', '、', '\n', ', ', ',']
+        for (const p of patterns) {
+          const idx = searchArea.lastIndexOf(p)
+          if (idx > maxLen * 0.3) { cut = idx + p.length; break }
+        }
+      }
+      if (cut < 0) { cut = maxLen }
+      result.push(remaining.substring(0, cut).trim())
+      remaining = remaining.substring(cut).trim()
+    }
+    return result
+  }
+
+  async exportCard(): Promise<void> {
+    // 先请求权限
+    const hasPermission = await this.requestPhotoPermission()
+    if (!hasPermission) {
+      promptAction.showToast({ message: '需要相册权限才能导出', duration: 2000 })
+      return
+    }
+
+    // 分段
+    const chunks = this.splitText(this.content, 400)
+    this.exportChunks = chunks
+    this.exportChunkCount = chunks.length
+
+    if (chunks.length === 1) {
+      // 单张直接导出
+      await this.doExport(chunks)
+    } else {
+      // 多张弹确认窗
+      this.showExportDialog = true
+    }
+  }
+
+  async doExport(chunks: string[]): Promise<void> {
+    const sizeOpt = SIZE_OPTIONS[this.sizeIndex]
+    const originalContent = this.content
+    this.showExportDialog = false
+    this.exportStatus = '正在导出到相册...'
+    try {
+      for (let i = 0; i < chunks.length; i++) {
+        // 步骤1：改 renderKey + content，ForEach 会销毁旧组件、创建新组件
+        await new Promise<void>((r) => {
+          setTimeout(() => {
+            this.content = chunks[i]
+            this.renderKey = i + 1
+            r()
+          }, 0)
+        })
+        // 步骤2：等新组件渲染完成
+        await new Promise<void>((r) => { setTimeout(() => { r() }, 3000) })
+        // 步骤3：截图
+        await ExportHelper.exportToGallery('cardRendererSnapshot', 3.0)
+        console.info('[CardStudio] exported card ' + (i + 1) + '/' + chunks.length)
+      }
+      this.content = originalContent
+      this.renderKey = 0
+      this.exportStatus = ''
+      promptAction.showToast({
+        message: '已保存 ' + chunks.length + ' 张卡片到相册 (' + sizeOpt.label + ')',
+        duration: 2000
+      })
+    } catch (e) {
+      this.content = originalContent
+      this.renderKey = 0
+      console.error('[CardStudio] export error:', JSON.stringify(e))
+      this.exportStatus = ''
+      promptAction.showToast({
+        message: '导出失败: ' + JSON.stringify(e),
+        duration: 3000
+      })
+    }
+  }
+}

@@ -1,0 +1,361 @@
+/**
+ * 溢出笔记 — 音乐播放器 v5.4
+ * 使用 MusicPlayerManager 共享 avPlayer + SINGLE_INSTANCE 不销毁页面
+ */
+
+import { DesignTokens as DT } from '../common/DesignTokens'
+import { IconTokens as I } from '../common/IconTokens'
+import { MusicPlayerManager } from '../common/MusicPlayerManager'
+
+interface Category {
+  label: string
+  artist: string
+  audioFile: string
+  sceneImage: ResourceStr
+  sceneIcon: string
+  lyricEn: string
+  lyricZh: string
+}
+
+const CATEGORIES: Category[] = [
+  { label: 'Rain', artist: '白噪音', audioFile: 'audio/rain_ambience.mp3', sceneImage: $rawfile('scenes/rainy-window.png'), sceneIcon: I.RAIN, lyricEn: 'maybe that\'s why we had our heads in the clouds', lyricZh: '或许这既是缘由 我们再云端遐思' },
+  { label: 'Ocean', artist: '自然之声', audioFile: 'audio/ocean_waves.mp3', sceneImage: $rawfile('scenes/ocean-dawn.png'), sceneIcon: I.WAVE, lyricEn: 'the waves keep crashing on the shore', lyricZh: '海浪不断拍打着岸边' },
+  { label: 'Forest', artist: '自然之声', audioFile: 'audio/forest_birds.mp3', sceneImage: $rawfile('scenes/mountain-forest.png'), sceneIcon: I.FOREST, lyricEn: 'lost in the whisper of the trees', lyricZh: '迷失在树木的低语中' },
+  { label: 'Cafe', artist: '环境音', audioFile: 'audio/cafe_ambience.mp3', sceneImage: $rawfile('scenes/city-night.png'), sceneIcon: I.COFFEE, lyricEn: 'rainy afternoon at the corner cafe', lyricZh: '雨后的午后 在街角咖啡馆' },
+  { label: 'Piano', artist: '坂本龙一', audioFile: 'audio/piano_sakamoto.mp3', sceneImage: $rawfile('scenes/cherry-blossom.png'), sceneIcon: I.PIANO, lyricEn: 'a quiet melody for a quiet night', lyricZh: '安静夜晚的安静旋律' },
+  { label: 'Fireplace', artist: '环境音', audioFile: 'audio/fireplace_crackling.mp3', sceneImage: $rawfile('scenes/autumn-leaves.png'), sceneIcon: I.FIREPLACE, lyricEn: 'warmth that glows without a word', lyricZh: '无言的温暖在燃烧' }
+]
+
+const TIMER_OPTIONS: number[] = [15, 30, 45, 60]
+
+const SCENE_GRADIENTS: string[][] = [
+  ['#67e8f9', '#f9a8d4', '#93c5fd'],
+  ['#fda4af', '#fcd34d', '#f9a8d4'],
+  ['#a78bfa', '#93c5fd', '#67e8f9'],
+  ['#f9a8d4', '#fdba74', '#fca5a5'],
+  ['#c4b5fd', '#93c5fd', '#67e8f9'],
+  ['#fcd34d', '#f97316', '#ef4444'],
+]
+
+@Entry
+@Component
+struct MusicPage {
+  @State activeCategory: number = 0
+  @State timerOpen: boolean = false
+  @State timerMinutes: number = 0
+  @State coverRotate: boolean = false
+  private manager = MusicPlayerManager.getInstance()
+  private stateListener: (() => void) | null = null
+
+  @State isPlaying: boolean = false
+  @State currentTimeSec: number = 0
+  @State durationSec: number = 0
+  @State isLoading: boolean = false
+  @State isRepeatOn: boolean = false
+
+  get progressPercent(): number {
+    return this.durationSec > 0 ? (this.currentTimeSec / this.durationSec) * 100 : 0
+  }
+
+  get currentTimeStr(): string {
+    const m = Math.floor(this.currentTimeSec / 60)
+    const s = this.currentTimeSec % 60
+    return m.toString() + ':' + s.toString().padStart(2, '0')
+  }
+
+  get totalTimeStr(): string {
+    const m = Math.floor(this.durationSec / 60)
+    const s = this.durationSec % 60
+    return m.toString() + ':' + s.toString().padStart(2, '0')
+  }
+
+  async aboutToAppear(): Promise<void> {
+    // 从 manager 同步当前状态
+    this.isPlaying = this.manager.isPlaying
+    this.currentTimeSec = this.manager.currentTimeSec
+    this.durationSec = this.manager.durationSec
+    this.isLoading = this.manager.isLoading
+    if (this.manager.currentIndex >= 0 && this.manager.currentIndex < CATEGORIES.length) {
+      this.activeCategory = this.manager.currentIndex
+    }
+
+    // 监听 manager 状态变化
+    this.stateListener = () => {
+      this.isPlaying = this.manager.isPlaying
+      this.currentTimeSec = this.manager.currentTimeSec
+      this.durationSec = this.manager.durationSec
+      this.isLoading = this.manager.isLoading
+      this.coverRotate = this.manager.isPlaying
+    }
+    this.manager.addListener(this.stateListener)
+
+    // 初始化 manager（如果 Index 还没初始化）
+    if (!this.manager.isInitialized) {
+      await this.manager.init(getContext(this))
+    }
+
+    // 如果没有在播放且没有选过曲目，自动播放第一首
+    if (!this.manager.isPlaying && this.manager.currentIndex < 0) {
+      const cat = CATEGORIES[this.activeCategory]
+      await this.manager.playTrack(this.activeCategory, cat.audioFile, cat.label, cat.artist, cat.sceneIcon)
+    }
+  }
+
+  aboutToDisappear(): void {
+    // 不停止播放，只移除监听
+    if (this.stateListener) {
+      this.manager.removeListener(this.stateListener)
+    }
+  }
+
+  async selectCategory(idx: number): Promise<void> {
+    if (idx === this.activeCategory) return
+    this.activeCategory = idx
+    this.currentTimeSec = 0
+    this.coverRotate = false
+    const cat = CATEGORIES[idx]
+    await this.manager.playTrack(idx, cat.audioFile, cat.label, cat.artist, cat.sceneIcon)
+  }
+
+  async togglePlay(): Promise<void> {
+    await this.manager.togglePlay()
+  }
+
+  async seekTo(sec: number): Promise<void> {
+    await this.manager.seekTo(sec)
+  }
+
+  build() {
+    Stack() {
+      // ═══ 蓝色渐变背景 ═══
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          direction: GradientDirection.Bottom,
+          colors: [
+            ['#2563eb', 0.0],
+            ['#3b82f6', 0.5],
+            ['#22d3ee', 1.0]
+          ]
+        })
+
+      // ═══ 主卡片 ═══
+      Column() {
+        // ── Track Header ──
+        Row({ space: 16 }) {
+          Image(CATEGORIES[this.activeCategory].sceneImage)
+            .width(80).height(80)
+            .borderRadius(40)
+            .clip(true)
+            .objectFit(ImageFit.Cover)
+            .shadow({ radius: 12, color: 'rgba(128,128,128,0.3)', offsetY: 4 })
+
+          Column() {
+            Text(CATEGORIES[this.activeCategory].label)
+              .fontSize(20)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#111827')
+              .letterSpacing(-0.5)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(CATEGORIES[this.activeCategory].artist)
+              .fontSize(14)
+              .fontColor('#9ca3b8')
+              .margin({ top: 4 })
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+
+        // ── 进度条 ──
+        Column() {
+          Stack({ alignContent: Alignment.Start }) {
+            Row()
+              .width('100%')
+              .height(4)
+              .borderRadius(2)
+              .backgroundColor('#e5e7eb')
+            Row()
+              .width(this.progressPercent + '%')
+              .height(4)
+              .borderRadius(2)
+              .backgroundColor('#0F172A')
+          }
+          .width('100%')
+          .height(20)
+          .alignContent(Alignment.Center)
+
+          Row() {
+            Text(this.currentTimeStr)
+              .fontSize(11)
+              .fontColor('#9ca3b8')
+            Blank()
+            Text(this.totalTimeStr)
+              .fontSize(11)
+              .fontColor('#9ca3b8')
+          }
+          .width('100%')
+          .margin({ top: 8 })
+        }
+        .width('100%')
+        .margin({ top: 32 })
+
+        // ── 播放控件 ──
+        Row() {
+          Text('R')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.isRepeatOn ? '#111827' : '#9ca3b8')
+            .onClick(() => { this.isRepeatOn = !this.isRepeatOn })
+
+          Text('<<')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#111827')
+            .onClick(() => {
+              if (this.activeCategory > 0) this.selectCategory(this.activeCategory - 1)
+            })
+
+          Stack({ alignContent: Alignment.Center }) {
+            Circle()
+              .width(56).height(56)
+              .fill('#111827')
+              .shadow({ radius: 16, color: 'rgba(17,24,39,0.3)', offsetY: 4 })
+            Text(this.isPlaying ? '||' : '>')
+              .fontSize(24)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#ffffff')
+          }
+          .width(56).height(56)
+          .onClick(() => { this.togglePlay() })
+
+          Text('>>')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#111827')
+            .onClick(() => {
+              if (this.activeCategory < CATEGORIES.length - 1) this.selectCategory(this.activeCategory + 1)
+            })
+
+          Text('...')
+            .fontSize(18)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#9ca3b8')
+        }
+        .height(56)
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 16, right: 16 })
+        .margin({ top: 20 })
+
+        // ── 专注按钮 ──
+        Row({ space: 6 }) {
+          Text('T')
+            .fontSize(14)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.timerMinutes > 0 ? '#111827' : '#9ca3b8')
+            .opacity(0.6)
+          Text(this.timerMinutes > 0 ? this.timerMinutes + '分钟' : '专注')
+            .fontSize(12)
+            .fontColor(this.timerMinutes > 0 ? '#111827' : '#9ca3b8')
+        }
+        .margin({ top: 16 })
+        .onClick(() => { this.timerOpen = true })
+
+        // ── 水印 ──
+        Text('@SMALLLUO')
+          .fontSize(10)
+          .fontColor('rgba(17,24,39,0.15)')
+          .letterSpacing(3)
+          .fontWeight(FontWeight.Lighter)
+          .textCase(TextCase.UpperCase)
+          .margin({ top: 12 })
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 380 })
+      .backgroundColor('#ffffff')
+      .borderRadius(24)
+      .shadow({ radius: 40, color: 'rgba(0,0,0,0.1)', offsetY: 8 })
+      .padding(24)
+      .alignSelf(ItemAlign.Center)
+
+      // ═══ 加载遮罩 ═══
+      if (this.isLoading) {
+        Column() {
+          LoadingProgress().width(48).height(48).color('#ffffff')
+          Text('加载中...')
+            .fontSize(13)
+            .fontColor('#ffffff')
+            .margin({ top: 8 })
+        }
+        .width('100%').height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('rgba(37, 99, 235, 0.85)')
+      }
+
+      // ═══ 计时器弹窗 ═══
+      if (this.timerOpen) {
+        Stack() {
+          Column()
+            .width('100%').height('100%')
+            .backgroundColor('rgba(0,0,0,0.3)')
+            .onClick(() => { this.timerOpen = false })
+
+          Column() {
+            Text('专注时长')
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#111827')
+              .textAlign(TextAlign.Center)
+              .width('100%')
+
+            Grid() {
+              ForEach(TIMER_OPTIONS, (t: number): void => {
+                GridItem() {
+                  Button() {
+                    Text(t + ' 分钟')
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                  }
+                  .width('100%').height(52)
+                  .borderRadius(12)
+                  .backgroundColor(this.timerMinutes === t ? 'rgba(37,99,235,0.1)' : '#f8fafc')
+                  .fontColor(this.timerMinutes === t ? '#2563eb' : '#475569')
+                  .border({
+                    width: 1,
+                    color: this.timerMinutes === t ? 'rgba(37,99,235,0.4)' : 'transparent'
+                  })
+                  .onClick(() => { this.timerMinutes = t; this.timerOpen = false })
+                }
+              }, (t: number): string => t.toString())
+            }
+            .columnsTemplate('1fr 1fr')
+            .columnsGap(12)
+            .rowsGap(12)
+            .width('100%')
+            .margin({ top: 16 })
+          }
+          .width('100%')
+          .padding({ left: 24, right: 24, top: 20, bottom: 32 })
+          .backgroundColor('#ffffff')
+          .border({ width: { top: 1 }, color: 'rgba(0,0,0,0.06)' })
+          .borderRadius({ topLeft: 20, topRight: 20 })
+          .position({ x: 0, y: '100%' })
+          .translate({ x: 0, y: '-100%' })
+        }
+        .width('100%').height('100%')
+        .position({ x: 0, y: 0 })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .alignContent(Alignment.Center)
+  }
+}

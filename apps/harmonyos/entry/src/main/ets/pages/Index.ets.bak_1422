@@ -1,0 +1,884 @@
+﻿/**
+ * 溢出笔记 — 首页 Index v3.0
+ * D10-11: Spotify风格首页升级（Hero重写 + 搜索栏毛玻璃 + 笔记卡片标签）
+ */
+
+import { router, UIContext } from '@kit.ArkUI'
+import { DatabaseHelper } from '../database/DatabaseHelper'
+import { Note, NoteListItem } from '../model/NoteModel'
+import { DesignTokens as DT } from '../common/DesignTokens'
+import { IconTokens as I } from '../common/IconTokens'
+import { ExpandableNav } from '../components/ExpandableNav'
+import { RoseSpinner } from '../components/RoseSpinner'
+import { LoadingAnimSelector } from '../components/LoadingAnimSelector'
+import { NoteCardItem } from '../components/NoteCardItem'
+import { ProfileCard } from '../components/ProfileCard'
+
+// ── 彩色边框配色方案 ──
+interface BorderColors {
+  a: string;
+  b: string;
+  c: string;
+}
+const BORDER_SCHEMES: BorderColors[] = [
+  { a: '#c4b5fd', b: '#67e8f9', c: '#f472b6' },  // purple-cyan-pink
+  { a: '#fbbf24', b: '#f97316', c: '#ef4444' },  // gold-orange-red
+  { a: '#34d399', b: '#67e8f9', c: '#a78bfa' },  // green-cyan-violet
+  { a: '#f472b6', b: '#c4b5fd', c: '#67e8f9' },  // pink-purple-cyan
+]
+
+// ── 预设卡片数据 ──
+interface PresetCard {
+  title: string;
+  preview: string;
+  time: string;
+  tag: string;
+  image: string;
+  overlay: string;
+}
+
+const PRESET_CARDS: PresetCard[] = [
+  {
+    title: '我的第一篇笔记',
+    preview: '在安静的夜晚,伴着轻柔的音乐写下今天的灵感。溢出笔记让记录变成一种享受。',
+    time: '2小时前',
+    tag: '笔记',
+    image: 'scenes/mountain-forest.png',
+    overlay: 'rgba(107,140,100,0.15)'
+  },
+  {
+    title: '周末灵感清单',
+    preview: '整理本周收集的设计参考与配色方案,准备用于下一个卡片模板。',
+    time: '昨天',
+    tag: '卡片',
+    image: 'scenes/sunset-city.png',
+    overlay: 'rgba(180,120,80,0.15)'
+  },
+  {
+    title: '雨声里的思考',
+    preview: '听着雨声白噪音,把脑海里漂浮的想法慢慢沉淀成文字。',
+    time: '3天前',
+    tag: '笔记',
+    image: 'scenes/ocean-dawn.png',
+    overlay: 'rgba(80,130,180,0.15)'
+  }
+]
+
+@Entry
+@Component
+struct Index {
+  @State notes: NoteListItem[] = []
+  @State currentIndex: number = 0
+  @State searchFocused: boolean = false
+  @State searchText: string = ''
+  @State isSearching: boolean = false
+  @State searchResultCount: number = 0
+  @State cardCount: number = 0
+  @State templateCount: number = 10
+  @State todayCount: number = 0
+  @State pressedIndex: number = -1
+  @State showCardMenu: boolean = false
+  @State cardMenuIndex: number = -1
+  @State showNoteMenu: boolean = false
+  @State noteMenuId: number = -1
+  @State noteMenuTitle: string = ''
+  @State showProfile: boolean = false
+  @State showAnimSelector: boolean = false
+  @State selectedAnimIndex: number = 0
+
+  private db = DatabaseHelper.getInstance()
+  private uiContext: UIContext = this.getUIContext()
+  private searchTimer: number = -1
+
+  async aboutToAppear(): Promise<void> {
+    this.uiContext.getFont().registerFont({
+      familyName: 'overflow-icons',
+      familySrc: $rawfile('fonts/overflow-icons.ttf')
+    })
+    this.loadNotes()
+    this.loadTodayCount()
+  }
+
+  onPageShow(): void {
+    this.loadNotes()
+    this.loadTodayCount()
+  }
+
+  async loadNotes(): Promise<void> {
+    try {
+      const allNotes = await this.db.getAllNotes()
+      // 用展开运算符创建新数组引用，强制触发 ForEach 重渲染
+      this.notes = [...allNotes.map(n => NoteListItem.fromNote(n))]
+      this.cardCount = this.notes.length
+      console.info('[Index] loadNotes: loaded', this.notes.length, 'notes')
+    } catch (e) {
+      console.error('[OverflowNotes] Index loadNotes error:', JSON.stringify(e))
+    }
+  }
+
+  async loadTodayCount(): Promise<void> {
+    try {
+      const count = await this.db.getTodayCount()
+      this.todayCount = count
+    } catch (e) {
+      console.error('[OverflowNotes] Index loadTodayCount error:', JSON.stringify(e))
+    }
+  }
+
+  onSearchChange(value: string): void {
+    this.searchText = value
+    clearTimeout(this.searchTimer)
+    if (value.trim().length > 0) {
+      this.searchTimer = setTimeout(() => { this.performSearch() }, 300)
+    } else {
+      this.isSearching = false
+      this.loadNotes()
+    }
+  }
+
+  async performSearch(): Promise<void> {
+    if (this.searchText.trim().length === 0) {
+      this.isSearching = false
+      this.loadNotes()
+      return
+    }
+    try {
+      const results = await this.db.searchNotes(this.searchText.trim())
+      this.notes = results.map(n => NoteListItem.fromNote(n))
+      this.cardCount = this.notes.length
+      this.searchResultCount = this.notes.length
+      this.isSearching = true
+    } catch (e) {
+      console.error('[OverflowNotes] Index search error:', JSON.stringify(e))
+    }
+  }
+
+  clearSearch(): void {
+    this.searchText = ''
+    this.isSearching = false
+    this.loadNotes()
+  }
+
+  getGreeting(): string {
+    const hour = new Date().getHours()
+    if (hour >= 6 && hour < 12) return '早上好'
+    else if (hour >= 12 && hour < 18) return '下午好'
+    else return '晚上好'
+  }
+
+  formatToday(): string {
+    const d = new Date()
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const day = String(d.getDate()).padStart(2, '0')
+    return y + '.' + m + '.' + day
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+
+
+      // ═══ 底层：v0 暖紫渐变背景 ═══
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          direction: GradientDirection.Bottom,
+          colors: [
+            [DT.ACCENT_PURPLE, 0.0],
+            [DT.ACCENT_CYAN, 0.3],
+            ['#4a4780', 1.0]
+          ]
+        })
+
+      // ═══ 内容层 ═══
+      Scroll() {
+        Column() {
+          // ── "我的"按钮（右上角）──
+          Row() {
+            Blank()
+            Text('我的')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('rgba(255, 255, 255, 0.7)')
+              .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+              .borderRadius(DT.RADIUS_FULL)
+              .backgroundColor('rgba(196, 181, 253, 0.2)')
+              .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN, { scale: 2.0 })
+              .border({ width: 1, color: 'rgba(196, 181, 253, 0.3)' })
+              .onClick(() => {
+                this.showProfile = true
+              })
+          }
+          .width('100%')
+          .padding({ right: DT.SPACE_LG })
+
+          this.buildHeroArea()
+          this.buildSearchBar()
+          this.buildRecentCards()
+        }
+        .width('100%')
+        .padding({ top: 20, bottom: 100 })
+      }
+      .width('100%')
+      .height('100%')
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+
+      // ═══ 预设卡片长按菜单 overlay ═══
+      if (this.showCardMenu && this.cardMenuIndex >= 0 && this.cardMenuIndex < PRESET_CARDS.length) {
+        // 蒙层
+        Column()
+          .width('100%')
+          .height('100%')
+          .position({ x: 0, y: 0 })
+          .backgroundColor('rgba(0, 0, 0, 0.45)')
+          .onClick(() => {
+            this.showCardMenu = false
+            this.cardMenuIndex = -1
+          })
+
+        // 菜单卡片（玻璃质感）
+        Column() {
+          Text(PRESET_CARDS[this.cardMenuIndex].title)
+            .fontSize(12)
+            .fontColor('rgba(255,255,255,0.4)')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .margin({ bottom: 10 })
+
+          // 自定义卡片
+          Row() {
+            Text(I.CARD)
+              .fontFamily(I.FONT_FAMILY)
+              .fontSize(14)
+              .fontColor('#c4b5fd')
+            Text('自定义卡片')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#f0e6ff')
+              .margin({ left: 12 })
+          }
+          .width(180)
+          .height(46)
+          .padding({ left: 16, right: 16 })
+          .borderRadius(12)
+          .backgroundColor('rgba(196, 181, 253, 0.1)')
+          .onClick(() => {
+            this.showCardMenu = false
+            this.cardMenuIndex = -1
+            router.pushUrl({ url: 'pages/CardStudioPage' })
+          })
+
+          Divider().color('rgba(255,255,255,0.06)').width('80%').margin({ top: 4, bottom: 4 })
+
+          // 创建为笔记
+          Row() {
+            Text(I.NOTE)
+              .fontFamily(I.FONT_FAMILY)
+              .fontSize(14)
+              .fontColor('#67e8f9')
+            Text('创建为笔记')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#67e8f9')
+              .margin({ left: 12 })
+          }
+          .width(180)
+          .height(46)
+          .padding({ left: 16, right: 16 })
+          .borderRadius(12)
+          .backgroundColor('rgba(103, 232, 249, 0.08)')
+          .onClick(async () => {
+            this.showCardMenu = false
+            const card = PRESET_CARDS[this.cardMenuIndex]
+            this.cardMenuIndex = -1
+            if (card) {
+              const noteId = await this.db.createNote({
+                title: card.title,
+                content: card.preview
+              })
+              router.pushUrl({ url: 'pages/NoteEditorPage', params: { noteId: noteId } })
+            }
+          })
+        }
+        .width(200)
+        .padding({ top: 14, bottom: 14, left: 10, right: 10 })
+        .borderRadius(18)
+        .backgroundColor('rgba(22, 19, 50, 0.92)')
+        .backgroundBlurStyle(BlurStyle.BACKGROUND_ULTRA_THICK, { scale: 4.0 })
+        .shadow({ radius: 32, color: 'rgba(0, 0, 0, 0.5)', offsetY: 8 })
+        .shadow({ radius: 8, color: 'rgba(196, 181, 253, 0.12)', offsetY: 0 })
+        .border({ width: 1, color: 'rgba(196, 181, 253, 0.2)' })
+        .position({ x: '50%', y: '50%' })
+        .translate({ x: '-50%', y: '-50%' })
+        .animation({ duration: 250, curve: Curve.EaseOut })
+      }
+
+      // ═══ 笔记长按菜单 overlay ═══
+      if (this.showNoteMenu && this.noteMenuId > 0) {
+        // 蒙层
+        Column()
+          .width('100%')
+          .height('100%')
+          .position({ x: 0, y: 0 })
+          .backgroundColor('rgba(0, 0, 0, 0.45)')
+          .onClick(() => {
+            this.showNoteMenu = false
+            this.noteMenuId = -1
+            this.noteMenuTitle = ''
+          })
+
+        // 菜单卡片
+        Column() {
+          Text(this.noteMenuTitle)
+            .fontSize(12)
+            .fontColor('rgba(255,255,255,0.4)')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .margin({ bottom: 10 })
+
+          // 编辑笔记
+          Row() {
+            Text(I.PEN)
+              .fontFamily(I.FONT_FAMILY)
+              .fontSize(14)
+              .fontColor('#c4b5fd')
+            Text('编辑笔记')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#f0e6ff')
+              .margin({ left: 12 })
+          }
+          .width(180)
+          .height(46)
+          .padding({ left: 16, right: 16 })
+          .borderRadius(12)
+          .backgroundColor('rgba(196, 181, 253, 0.1)')
+          .onClick(() => {
+            const id = this.noteMenuId
+            this.showNoteMenu = false
+            this.noteMenuId = -1
+            this.noteMenuTitle = ''
+            router.pushUrl({ url: 'pages/NoteEditorPage', params: { noteId: id } })
+          })
+
+          Divider().color('rgba(255,255,255,0.06)').width('80%').margin({ top: 4, bottom: 4 })
+
+          // 转为卡片
+          Row() {
+            Text(I.CARD)
+              .fontFamily(I.FONT_FAMILY)
+              .fontSize(14)
+              .fontColor('#67e8f9')
+            Text('转为卡片')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#67e8f9')
+              .margin({ left: 12 })
+          }
+          .width(180)
+          .height(46)
+          .padding({ left: 16, right: 16 })
+          .borderRadius(12)
+          .backgroundColor('rgba(103, 232, 249, 0.08)')
+          .onClick(() => {
+            const id = this.noteMenuId
+            this.showNoteMenu = false
+            this.noteMenuId = -1
+            this.noteMenuTitle = ''
+            router.pushUrl({ url: 'pages/CardStudioPage', params: { noteId: id } })
+          })
+
+          Divider().color('rgba(255,255,255,0.06)').width('80%').margin({ top: 4, bottom: 4 })
+
+          // 删除
+          Row() {
+            Text(I.SHARE)
+              .fontFamily(I.FONT_FAMILY)
+              .fontSize(14)
+              .fontColor('#ff6b6b')
+              .rotate({ angle: 180 })
+            Text('删除')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#ff6b6b')
+              .margin({ left: 12 })
+          }
+          .width(180)
+          .height(46)
+          .padding({ left: 16, right: 16 })
+          .borderRadius(12)
+          .backgroundColor('rgba(255, 107, 107, 0.08)')
+          .onClick(() => {
+            const id = this.noteMenuId
+            this.showNoteMenu = false
+            this.noteMenuId = -1
+            this.noteMenuTitle = ''
+            this.db.deleteNote(id).then(() => {
+              this.loadNotes()
+            })
+          })
+        }
+        .width(200)
+        .padding({ top: 14, bottom: 14, left: 10, right: 10 })
+        .borderRadius(18)
+        .backgroundColor('rgba(22, 19, 50, 0.92)')
+        .backgroundBlurStyle(BlurStyle.BACKGROUND_ULTRA_THICK, { scale: 4.0 })
+        .shadow({ radius: 32, color: 'rgba(0, 0, 0, 0.5)', offsetY: 8 })
+        .shadow({ radius: 8, color: 'rgba(196, 181, 253, 0.12)', offsetY: 0 })
+        .border({ width: 1, color: 'rgba(196, 181, 253, 0.2)' })
+        .position({ x: '50%', y: '50%' })
+        .translate({ x: '-50%', y: '-50%' })
+        .animation({ duration: 250, curve: Curve.EaseOut })
+      }
+
+      // ═══ "我的"卡片 overlay ═══
+      ProfileCard({
+        visible: this.showProfile,
+        onClose: () => { this.showProfile = false },
+        onDataTap: () => {
+          this.showProfile = false
+          router.pushUrl({ url: 'pages/GalleryTestPage', params: { type: 'data' } })
+        },
+        onMessageTap: () => {
+          this.showProfile = false
+          router.pushUrl({ url: 'pages/GalleryTestPage', params: { type: 'message' } })
+        },
+        onAboutTap: () => {
+          this.showProfile = false
+          router.pushUrl({ url: 'pages/GalleryTestPage', params: { type: 'about' } })
+        },
+        onAuthorTap: () => {
+          this.showProfile = false
+          router.pushUrl({ url: 'pages/GalleryTestPage', params: { type: 'author' } })
+        }
+      })
+
+      // ═══ 底部展开式导航 ═══
+      ExpandableNav()
+    }
+    .width('100%')
+    .height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+  }
+
+  // ── Hero 区 v3.0 ──
+
+  // ── 加载动画选择器弹窗 ──
+  @Builder
+  animSelectorSheet() {
+    LoadingAnimSelector({
+      selectedIndex: $selectedAnimIndex,
+      onConfirm: (index: number, name: string) => {
+        this.selectedAnimIndex = index
+        this.showAnimSelector = false
+        console.info('已选择动画: ' + name + ' (index: ' + index + ')')
+      }
+    })
+  }
+
+  // ── 搜索栏（液态玻璃版）──
+  @Builder
+  buildSearchBar() {
+    Stack() {
+      // ── 液态玻璃底层 ──
+      Column()
+        .width('100%')
+        .height(40)
+        .borderRadius(DT.RADIUS_FULL)
+        .backgroundColor('rgba(196, 181, 253, 0.25)')
+        .backgroundBlurStyle(BlurStyle.BACKGROUND_ULTRA_THICK, { scale: 4.0 })
+        .saturate(this.searchFocused ? 3.0 : 2.5)
+        .brightness(this.searchFocused ? 1.4 : 1.2)
+        .animation({ duration: 200 })
+
+      // ── 边缘色差：左侧紫红偏移 ──
+      Column()
+        .width('100%').height(40)
+        .borderRadius(DT.RADIUS_FULL)
+        .backgroundColor('rgba(196, 181, 253, 0.08)')
+        .offset({ x: -1.5, y: 0 })
+        .opacity(this.searchFocused ? 1.0 : 0.4)
+        .animation({ duration: 200 })
+
+      // ── 边缘色差：右侧青色偏移 ──
+      Column()
+        .width('100%').height(40)
+        .borderRadius(DT.RADIUS_FULL)
+        .backgroundColor('rgba(103, 232, 249, 0.06)')
+        .offset({ x: 1.5, y: 0 })
+        .opacity(this.searchFocused ? 1.0 : 0.4)
+        .animation({ duration: 200 })
+
+      // ── 内高光上沿 ──
+      Row()
+        .width('100%').height(1)
+        .position({ x: 0, y: 0 })
+        .linearGradient({
+          direction: GradientDirection.Bottom,
+          colors: [['rgba(255, 255, 255, 0.35)', 0.0], ['rgba(255, 255, 255, 0)', 1.0]]
+        })
+
+      // ── 内高光下沿 ──
+      Row()
+        .width('100%').height(1)
+        .position({ x: 0, y: 39 })
+        .linearGradient({
+          direction: GradientDirection.Top,
+          colors: [['rgba(255, 255, 255, 0.15)', 0.0], ['rgba(255, 255, 255, 0)', 1.0]]
+        })
+
+      // ── 聚焦时边缘光晕 ──
+      if (this.searchFocused) {
+        Column()
+          .width('100%').height(40)
+          .borderRadius(DT.RADIUS_FULL)
+          .border({ width: 1.5, color: 'rgba(196, 181, 253, 0.35)' })
+          .animation({ duration: 200 })
+      }
+
+      // 搜索栏主体
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.magnifyingglass'))
+          .fontSize(11)
+          .fontColor([this.searchFocused ? DT.ACCENT_PURPLE : DT.TEXT_MUTED])
+          .animation({ duration: 200 })
+
+        TextInput({ placeholder: '搜索笔记...', text: this.searchText })
+          .fontSize(DT.FONT_BODY)
+          .fontColor('#1a1a2e')
+          .placeholderColor('#6b6480')
+          .backgroundColor(Color.Transparent)
+          .border({ width: 0 })
+          .layoutWeight(1)
+          .onFocus(() => { this.searchFocused = true })
+          .onBlur(() => { this.searchFocused = false })
+          .onChange((value: string) => { this.onSearchChange(value) })
+          .onSubmit(() => { this.performSearch() })
+
+        // 搜索按钮
+        Text(I.SEARCH)
+          .fontFamily(I.FONT_FAMILY)
+          .fontSize(14)
+          .fontColor(DT.ACCENT_PURPLE)
+          .onClick(() => { this.performSearch() })
+
+        // 清除按钮（搜索模式时显示）
+        if (this.isSearching) {
+          Text(I.SEARCH)
+            .fontFamily(I.FONT_FAMILY)
+            .fontSize(12)
+            .fontColor(DT.TEXT_MUTED)
+            .onClick(() => { this.clearSearch() })
+        }
+
+        // 新建笔记按钮
+        Text(I.PEN)
+          .fontFamily(I.FONT_FAMILY)
+          .fontSize(14)
+          .fontColor('#a78bfa')
+          .onClick(() => {
+            router.pushUrl({ url: 'pages/CreationCenterPage' })
+          })
+      }
+      .width('100%')
+      .height(40)
+      .padding({ left: 11, right: 11 })
+    }
+    .width('100%')
+    .height(40)
+    .margin({ top: DT.SPACE_LG, bottom: DT.SPACE_MD })
+    // 多层阴影（聚焦时增强，模拟玻璃「浮起」）
+    .shadow({ radius: this.searchFocused ? 48 : 32, color: 'rgba(196, 181, 253, 0.15)', offsetY: this.searchFocused ? 12 : 8 })
+    .shadow({ radius: 16, color: 'rgba(196, 181, 253, 0.12)', offsetY: 4 })
+    .shadow({ radius: 2, color: 'rgba(196, 181, 253, 0.20)', offsetY: -1 })
+    // 边缘高光
+    .border({ width: 1.5, color: this.searchFocused ? 'rgba(196, 181, 253, 0.4)' : 'rgba(196, 181, 253, 0.25)' })
+    .animation({ duration: 200 })
+    .borderRadius(DT.RADIUS_FULL)
+  }
+  @Builder
+  buildHeroArea() {
+    Column() {
+      // Rose spinner (main visual)
+      RoseSpinner()
+        .width(200)
+        .height(200)
+
+      Blank().height(12)
+
+      // Time greeting (secondary, 点击打开动画选择器)
+      Text(this.getGreeting())
+        .fontSize(DT.FONT_BODY)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(DT.TEXT_MUTED)
+        .letterSpacing(1)
+        .padding(8)
+        .onClick(() => {
+          this.showAnimSelector = true
+        })
+        .bindSheet($$this.showAnimSelector, this.animSelectorSheet, {
+          height: 600,
+          backgroundColor: '#2d2657',
+          dragBar: true
+        })
+
+      Blank().height(8)
+
+      // 今日统计
+      if (this.todayCount > 0) {
+        Text('今天写了 ' + this.todayCount + ' 篇笔记')
+          .fontSize(DT.FONT_BODY)
+          .fontColor(DT.TEXT_MUTED)
+      } else {
+        Text('开始写第一篇笔记吧')
+          .fontSize(DT.FONT_BODY)
+          .fontColor(DT.TEXT_MUTED)
+      }
+
+      Blank().height(DT.SPACE_MD)
+
+    }
+    .width('100%')
+    .padding({ left: DT.SPACE_LG, right: DT.SPACE_LG })
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  // ── 搜索栏（液态玻璃版）──
+
+  // ── 最近卡片区 ──
+  @Builder
+  buildRecentCards() {
+    Column() {
+      // 搜索结果提示
+      if (this.isSearching) {
+        Row() {
+          Text('搜索「' + this.searchText + '」')
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(DT.TEXT_PRIMARY)
+          Text(' 找到 ' + this.searchResultCount + ' 篇')
+            .fontSize(13)
+            .fontColor(DT.TEXT_MUTED)
+          Blank()
+          Text('取消')
+            .fontSize(13)
+            .fontColor(DT.ACCENT_CYAN)
+            .onClick(() => { this.clearSearch() })
+        }
+        .width('90%')
+        .padding({ left: DT.SPACE_LG, right: DT.SPACE_LG, bottom: DT.SPACE_SM })
+      }
+
+      // 标题行
+      Row() {
+        Text(this.isSearching ? '搜索结果' : '最近卡片')
+          .fontSize(DT.FONT_SUBTITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(DT.TEXT_PRIMARY)
+
+        Blank()
+
+        Text('滑动浏览 →')
+          .fontSize(DT.FONT_CAPTION)
+          .fontColor(DT.TEXT_MUTED)
+      }
+      .width('90%')
+      .margin({ bottom: DT.SPACE_SM })
+      .padding({ left: DT.SPACE_LG, right: DT.SPACE_LG })
+
+      // 卡片横向滚轮
+      Scroll() {
+        Row({ space: 12 }) {
+          ForEach(PRESET_CARDS, (card: PresetCard, index: number) => {
+            this.buildSceneCard(card, index)
+          }, (card: PresetCard) => card.title)
+
+          ForEach(this.notes.slice(0, 7), (item: NoteListItem, index: number) => {
+            NoteCardItem({
+              noteId: item.id,
+              title: item.title,
+              summary: item.summary,
+              tags: item.tags,
+              createdAt: item.createdAt,
+              index: index + PRESET_CARDS.length,
+              isSearchResult: this.isSearching,
+              isSelected: this.showNoteMenu && this.noteMenuId === item.id,
+              onLongPress: (noteId: number, title: string) => {
+                this.noteMenuId = noteId
+                this.noteMenuTitle = title
+                this.showNoteMenu = true
+              }
+            })
+          }, (item: NoteListItem) => item.id.toString())
+        }
+        .padding({ left: DT.SPACE_LG, right: DT.SPACE_LG, bottom: 4 })
+      }
+      .width('100%')
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .scrollSnap({ snapAlign: ScrollSnapAlign.START })
+
+      // 圆点指示器
+      if (PRESET_CARDS.length > 0) {
+        Row({ space: 6 }) {
+          ForEach(PRESET_CARDS, (_: PresetCard, index: number) => {
+            Circle()
+              .width(index === this.currentIndex ? 8 : 6)
+              .height(index === this.currentIndex ? 8 : 6)
+              .fill(index === this.currentIndex ? DT.ACCENT_PURPLE : DT.BG_HOVER)
+              .animation({ duration: 300 })
+          })
+        }
+        .justifyContent(FlexAlign.Center)
+        .margin({ top: DT.SPACE_MD, bottom: DT.SPACE_SM })
+      }
+    }
+    .width('100%')
+    .margin({ top: DT.SPACE_MD })
+  }
+
+  // ── v0风格场景卡片（图片+色罩+毛玻璃+内容+彩色边框）──
+  @Builder
+  buildSceneCard(card: PresetCard, index: number) {
+    Stack({ alignContent: Alignment.Center }) {
+      // 彩色边框层1（选中时显示）
+      Column()
+        .width(286)
+        .height(186)
+        .borderRadius(18)
+        .linearGradient({
+          direction: GradientDirection.RightBottom,
+          colors: [[BORDER_SCHEMES[index % 4].c, 0.0], [BORDER_SCHEMES[index % 4].a, 1.0]]
+        })
+        .offset({ x: -1.5, y: -1.5 })
+        .opacity((this.pressedIndex === index || (this.showCardMenu && this.cardMenuIndex === index)) ? 1 : 0)
+        .animation({ duration: 250, curve: Curve.EaseOut })
+
+      // 彩色边框层2（选中时显示）
+      Column()
+        .width(286)
+        .height(186)
+        .borderRadius(18)
+        .linearGradient({
+          direction: GradientDirection.RightTop,
+          colors: [[BORDER_SCHEMES[index % 4].a, 0.0], [BORDER_SCHEMES[index % 4].b, 1.0]]
+        })
+        .offset({ x: 1.5, y: 1.5 })
+        .opacity((this.pressedIndex === index || (this.showCardMenu && this.cardMenuIndex === index)) ? 1 : 0)
+        .animation({ duration: 250, curve: Curve.EaseOut })
+
+      // 选中时光晕
+      if (this.showCardMenu && this.cardMenuIndex === index) {
+        Column()
+          .width(286)
+          .height(186)
+          .borderRadius(18)
+          .shadow({ radius: 24, color: BORDER_SCHEMES[index % 4].a, offsetY: 0 })
+          .shadow({ radius: 48, color: 'rgba(196, 181, 253, 0.3)', offsetY: 4 })
+      }
+
+      // 卡片内容
+      Stack() {
+        // Layer 1 — 背景图片
+        Image(card.image)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .brightness(0.6)
+
+        // Layer 2 — 色调叠加
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(card.overlay)
+
+        // Layer 3 — 毛玻璃
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('rgba(26, 26, 46, 0.12)')
+          .backgroundBlurStyle(BlurStyle.BACKGROUND_REGULAR, { scale: 2.0 })
+
+        // Layer 4 — 内容（底部对齐）
+        Column({ space: 6 }) {
+          Text(card.title)
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(DT.TEXT_PRIMARY)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+          Text(card.preview)
+            .fontSize(13)
+            .fontColor(DT.TEXT_SECONDARY)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .lineHeight(20)
+
+          Row() {
+            Text(card.time)
+              .fontSize(DT.FONT_LABEL)
+              .fontColor(DT.TEXT_MUTED)
+
+            Blank()
+
+            Text(card.tag)
+              .fontSize(10)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(DT.ACCENT_PURPLE)
+              .padding({ left: 10, right: 10, top: 2, bottom: 2 })
+              .borderRadius(DT.RADIUS_FULL)
+              .backgroundColor('rgba(196, 181, 253, 0.25)')
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .height('100%')
+        .padding(20)
+        .justifyContent(FlexAlign.End)
+      }
+      .width(280)
+      .height(180)
+      .borderRadius(DT.RADIUS_LG)
+      .clip(true)
+      .shadow({
+        radius: 32,
+        color: 'rgba(0, 0, 0, 0.3)',
+        offsetY: 8
+      })
+      .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) {
+          this.pressedIndex = index
+        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          this.pressedIndex = -1
+        }
+      })
+      .onClick(() => {
+        this.currentIndex = index
+        router.pushUrl({ url: 'pages/CardStudioPage' })
+      })
+      .gesture(
+        LongPressGesture({ repeat: false })
+          .onAction(() => {
+            this.cardMenuIndex = index
+            this.showCardMenu = true
+          })
+      )
+    }
+    .width(292)
+    .height(192)
+  }
+
+  @Builder
+  buildCardContextMenu() {
+    // 此 Builder 不再使用，菜单改为 inline overlay
+    Column() {}
+  }
+}

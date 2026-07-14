@@ -1,0 +1,227 @@
+/**
+ * NoteCardItem - Individual note card component
+ * Extracted from Index.ets @Builder to fix closure capture bug
+ * Each instance has its own @Prop values, no shared references
+ */
+
+import { router } from '@kit.ArkUI'
+import { DesignTokens as DT } from '../common/DesignTokens'
+import { DatabaseHelper } from '../database/DatabaseHelper'
+
+interface BorderColors {
+  a: string;
+  b: string;
+  c: string;
+}
+
+const BORDER_SCHEMES: BorderColors[] = [
+  { a: '#c4b5fd', b: '#67e8f9', c: '#f472b6' },
+  { a: '#fbbf24', b: '#f97316', c: '#ef4444' },
+  { a: '#34d399', b: '#67e8f9', c: '#a78bfa' },
+  { a: '#f472b6', b: '#c4b5fd', c: '#67e8f9' },
+]
+
+@Component
+export struct NoteCardItem {
+  @Prop noteId: number = 0
+  @Prop title: string = ''
+  @Prop summary: string = ''
+  @Prop tags: string = ''
+  @Prop createdAt: number = 0
+  @Prop index: number = 0
+  @Prop isSearchResult: boolean = false
+  @State showMenu: boolean = false
+  private db = DatabaseHelper.getInstance()
+
+  formatDate(): string {
+    const date = new Date(this.createdAt)
+    const now = new Date()
+    const diff = now.getTime() - date.getTime()
+    const minutes = Math.floor(diff / 60000)
+    if (minutes < 1) return '刚才'
+    if (minutes < 60) return minutes + '分钟前'
+    const hours = Math.floor(minutes / 60)
+    if (hours < 24) return hours + '小时前'
+    const days = Math.floor(hours / 24)
+    if (days < 7) return days + '天前'
+    const m = String(date.getMonth() + 1).padStart(2, '0')
+    const d = String(date.getDate()).padStart(2, '0')
+    return m + '/' + d
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      // 彩色边框层1（搜索结果时自动显示）
+      Column()
+        .width(246)
+        .height(166)
+        .borderRadius(20)
+        .linearGradient({
+          direction: GradientDirection.RightBottom,
+          colors: [[BORDER_SCHEMES[this.index % 4].c, 0.0], [BORDER_SCHEMES[this.index % 4].a, 1.0]]
+        })
+        .offset({ x: -2, y: -2 })
+        .opacity(this.isSearchResult ? 1 : 0)
+        .animation({ duration: 200 })
+
+      // 彩色边框层2（搜索结果时自动显示）
+      Column()
+        .width(246)
+        .height(166)
+        .borderRadius(20)
+        .linearGradient({
+          direction: GradientDirection.RightTop,
+          colors: [[BORDER_SCHEMES[this.index % 4].a, 0.0], [BORDER_SCHEMES[this.index % 4].b, 1.0]]
+        })
+        .offset({ x: 2, y: 2 })
+        .opacity(this.isSearchResult ? 1 : 0)
+        .animation({ duration: 200 })
+
+      // 卡片内容
+      Column() {
+        Text(this.title || '无标题')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(DT.TEXT_PRIMARY)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+        Blank().height(8)
+
+        Text(this.summary || '暂无内容')
+          .fontSize(13)
+          .fontColor(DT.TEXT_SECONDARY)
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+        Blank()
+
+        Row() {
+          Text(this.formatDate())
+            .fontSize(DT.FONT_LABEL)
+            .fontColor(DT.TEXT_MUTED)
+
+          Blank()
+
+          if (this.tags && this.tags.length > 0) {
+            Text(this.tags.split(',')[0].trim())
+              .fontSize(DT.FONT_CAPTION)
+              .fontColor(DT.ACCENT_PURPLE)
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .borderRadius(DT.RADIUS_XS)
+              .backgroundColor('rgba(196, 181, 253, 0.12)')
+          }
+        }
+        .width('100%')
+      }
+      .width(240)
+      .height(160)
+      .padding(DT.SPACE_MD)
+      .borderRadius(DT.RADIUS_LG)
+      .backgroundColor(this.isSearchResult ? 'rgba(80, 75, 120, 0.7)' : 'rgba(61, 58, 92, 0.6)')
+      .border({ width: this.isSearchResult ? 2 : 0, color: this.isSearchResult ? '#22d3ee' : Color.Transparent })
+      .onClick(() => {
+        console.info('[NoteCardItem] clicked noteId:', this.noteId, 'title:', this.title)
+        router.pushUrl({ url: 'pages/NoteEditorPage', params: { noteId: this.noteId } })
+      })
+      .gesture(
+        LongPressGesture({ repeat: false })
+          .onAction(() => {
+            this.showMenu = true
+          })
+      )
+      .bindPopup(this.showMenu, {
+        builder: this.buildContextMenu(),
+        popupColor: Color.Transparent,
+        mask: true,
+        onStateChange: (e) => {
+          if (!e.isVisible) {
+            this.showMenu = false
+          }
+        }
+      })
+    }
+    .width(248)
+    .height(168)
+  }
+
+  @Builder
+  buildContextMenu() {
+    Column() {
+      // 编辑
+      Row() {
+        Column()
+          .width(8)
+          .height(8)
+          .borderRadius(4)
+          .backgroundColor(DT.ACCENT_PURPLE)
+        Text('编辑')
+          .fontSize(14)
+          .fontColor(DT.TEXT_PRIMARY)
+          .margin({ left: 10 })
+      }
+      .width(160)
+      .height(44)
+      .padding({ left: 14, right: 14 })
+      .borderRadius(12)
+      .onClick(() => {
+        this.showMenu = false
+        router.pushUrl({ url: 'pages/NoteEditorPage', params: { noteId: this.noteId } })
+      })
+
+      Divider().color('rgba(255,255,255,0.06)').width('80%')
+
+      // 转为卡片
+      Row() {
+        Column()
+          .width(8)
+          .height(8)
+          .borderRadius(4)
+          .backgroundColor(DT.ACCENT_CYAN)
+        Text('转为卡片')
+          .fontSize(14)
+          .fontColor(DT.TEXT_PRIMARY)
+          .margin({ left: 10 })
+      }
+      .width(160)
+      .height(44)
+      .padding({ left: 14, right: 14 })
+      .borderRadius(12)
+      .onClick(() => {
+        this.showMenu = false
+        router.pushUrl({ url: 'pages/CardStudioPage', params: { noteId: this.noteId } })
+      })
+
+      Divider().color('rgba(255,255,255,0.06)').width('80%')
+
+      // 删除
+      Row() {
+        Column()
+          .width(8)
+          .height(8)
+          .borderRadius(4)
+          .backgroundColor('#FF6B6B')
+        Text('删除')
+          .fontSize(14)
+          .fontColor('#FF6B6B')
+          .margin({ left: 10 })
+      }
+      .width(160)
+      .height(44)
+      .padding({ left: 14, right: 14 })
+      .borderRadius(12)
+      .onClick(() => {
+        this.showMenu = false
+        this.db.deleteNote(this.noteId).then(() => {
+          console.info('[NoteCardItem] deleted note:', this.noteId)
+        })
+      })
+    }
+    .padding(8)
+    .borderRadius(16)
+    .backgroundColor('rgba(255, 255, 255, 0.12)')
+    .backgroundBlurStyle(BlurStyle.BACKGROUND_ULTRA_THICK, { scale: 3.0 })
+    .shadow({ radius: 20, color: 'rgba(0,0,0,0.2)', offsetY: 4 })
+    .border({ width: 1, color: 'rgba(255,255,255,0.15)' })
+  }
+}

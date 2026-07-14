@@ -1,0 +1,409 @@
+/**
+ * LoadingAnimSelector v8 — 用 CircularGallery 的定位模式
+ * 每张卡片独立 .position()，不用 Row
+ */
+
+import { webview } from '@kit.ArkWeb'
+import { common } from '@kit.AbilityKit'
+import util from '@ohos.util'
+
+interface AnimInfo {
+  name: string
+  tag: string
+  type: string
+  file: string
+}
+
+const ANIM_LIST: AnimInfo[] = [
+  { name: 'Rose Four', tag: '曲线 · 四瓣玫瑰', type: 'curve', file: 'roseFour' },
+  { name: 'Heart Wave', tag: '曲线 · 心形波浪', type: 'curve', file: 'heartWave' },
+  { name: 'Lissajous Drift', tag: '曲线 · 利萨如', type: 'curve', file: 'lissajous' },
+  { name: 'Original Thinking', tag: '曲线 · 7瓣玫瑰', type: 'curve', file: 'rose7' },
+  { name: 'Rose Orbit', tag: '曲线 · 玫瑰轨道', type: 'curve', file: 'roseOrbit' },
+  { name: 'Thinking Nine', tag: '曲线 · 9瓣玫瑰', type: 'curve', file: 'rose9' },
+  { name: 'Home Element', tag: 'Lottie · 2层', type: 'lottie', file: 'home_element.json' },
+  { name: 'Orange Ballerina', tag: 'Lottie · 3层', type: 'lottie', file: 'orange_ballerina.json' },
+  { name: 'Yay Jump', tag: 'Lottie · 3层', type: 'lottie', file: 'yay_jump.json' },
+  { name: 'Cool', tag: 'Lottie · 14层', type: 'lottie', file: 'cool.json' },
+  { name: 'Sliding Cubes', tag: 'Lottie · 16层', type: 'lottie', file: 'sliding_quad_cubes.json' },
+  { name: 'Euro 2024 Logo', tag: 'Lottie · 6层', type: 'lottie', file: 'euro_2024_logo.json' },
+  { name: 'Dice Roll', tag: 'Lottie · 51层', type: 'lottie', file: 'dice_roll.json' },
+]
+
+// 常量
+const CARD_WIDTH = 280
+const CARD_HEIGHT = 460
+const ANIM_SIZE = CARD_WIDTH - 20 // 260
+const GAP = 24
+const TRACK_ITEM_OFFSET = CARD_WIDTH + GAP // 304
+const CONTAINER_WIDTH = 340
+const CONTAINER_HEIGHT = 460
+
+@Component
+export struct LoadingAnimSelector {
+  @Link selectedIndex: number
+  onConfirm: (index: number, name: string) => void = () => {}
+
+  @State activeIndex: number = 0
+  @State scrollOffset: number = 0
+  @State containerWidth: number = CONTAINER_WIDTH
+  @State containerHeight: number = CONTAINER_HEIGHT
+
+  private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext
+  private controllerMap: Record<number, webview.WebviewController> = {}
+  private pageReadyMap: Record<number, boolean> = {}
+  private isAnimating: boolean = false
+
+  // 拖拽状态
+  private startLocalX: number = 0
+  private lastLocalX: number = 0
+  private startTime: number = 0
+  private panOffset: number = 0
+  private velocityX: number = 0
+  private startScrollOffset: number = 0
+
+  aboutToAppear() {
+    this.activeIndex = this.selectedIndex
+    // 初始 scrollOffset 使选中卡片居中
+    this.scrollOffset = this.activeIndex * TRACK_ITEM_OFFSET + CARD_WIDTH / 2
+  }
+
+  // 计算卡片位置 — CircularGallery 模式
+  private getTranslateX(index: number): number {
+    const cardCenterX = index * TRACK_ITEM_OFFSET + CARD_WIDTH / 2 - this.scrollOffset
+    return this.containerWidth / 2 + cardCenterX - CARD_WIDTH / 2
+  }
+
+  // 3D 旋转角度
+  private getRotateY(index: number): number {
+    const cardCenterX = this.getTranslateX(index) + CARD_WIDTH / 2
+    const distFromCenter = cardCenterX - this.containerWidth / 2
+    const maxDist = TRACK_ITEM_OFFSET
+    const normalized = Math.max(-1, Math.min(1, distFromCenter / maxDist))
+    return normalized * 45
+  }
+
+  // 居中指定卡片
+  private centerOnIndex(index: number) {
+    this.scrollOffset = index * TRACK_ITEM_OFFSET + CARD_WIDTH / 2
+  }
+
+  // 动画到指定位置
+  private animateToIndex(target: number) {
+    if (this.isAnimating) return
+    const max = ANIM_LIST.length - 1
+    const clamped = Math.max(0, Math.min(target, max))
+    this.isAnimating = true
+    this.activeIndex = clamped
+    animateTo({
+      duration: 400,
+      curve: Curve.EaseOut,
+      onFinish: () => {
+        this.isAnimating = false
+        this.loadAnim(this.activeIndex)
+      }
+    }, () => {
+      this.centerOnIndex(clamped)
+    })
+  }
+
+  // 拖拽结束
+  private handleDragEnd() {
+    let direction = 0
+    if (this.panOffset < -50 || this.velocityX < -500) {
+      direction = 1
+    } else if (this.panOffset > 50 || this.velocityX > 500) {
+      direction = -1
+    }
+    if (direction === 0) {
+      this.animateToIndex(this.activeIndex)
+      return
+    }
+    this.animateToIndex(this.activeIndex + direction)
+  }
+
+  // 获取 controller
+  private getController(index: number): webview.WebviewController {
+    if (!this.controllerMap[index]) {
+      this.controllerMap[index] = new webview.WebviewController()
+    }
+    return this.controllerMap[index]
+  }
+
+  // 页面加载完成
+  private onPageReady(index: number, _controller: webview.WebviewController) {
+    this.pageReadyMap[index] = true
+    // lottie.min.js 已在 HTML 中加载，直接加载动画
+    setTimeout(() => {
+      this.loadAnim(index)
+    }, 300)
+  }
+
+  build() {
+    Column() {
+      // 标题
+      Text('选择加载动画')
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#ffffff')
+        .margin({ top: 24, bottom: 8 })
+
+      Text(ANIM_LIST[this.activeIndex].name)
+        .fontSize(16)
+        .fontColor('#c4b5fd')
+        .margin({ bottom: 4 })
+
+      Text(ANIM_LIST[this.activeIndex].tag)
+        .fontSize(12)
+        .fontColor('#aaaaaa')
+        .margin({ bottom: 12 })
+
+      // 轮播容器 — CircularGallery 模式
+      Stack({ alignContent: Alignment.Center }) {
+        ForEach(ANIM_LIST, (item: AnimInfo, index: number) => {
+          Column() {
+            Stack({ alignContent: Alignment.Center }) {
+              if (this.activeIndex === index) {
+                Web({ src: $rawfile('lottie/anim_preview.html'), controller: this.getController(index) })
+                  .width(ANIM_SIZE)
+                  .height(ANIM_SIZE)
+                  .backgroundColor('#2d2657')
+                  .borderRadius(16)
+                  .javaScriptAccess(true)
+                  .onPageEnd(() => {
+                    this.onPageReady(index, this.getController(index))
+                  })
+                  .onConsole((event) => {
+                    console.info('WV: ' + String(event.message))
+                    return false
+                  })
+              } else {
+                Column() {
+                  Text(item.name.substring(0, 1))
+                    .fontSize(48)
+                    .fontColor('#c4b5fd')
+                    .fontWeight(FontWeight.Bold)
+                }
+                .width(ANIM_SIZE)
+                .height(ANIM_SIZE)
+                .backgroundColor('#2d2657')
+                .borderRadius(16)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(HorizontalAlign.Center)
+              }
+            }
+            .width(ANIM_SIZE)
+            .height(ANIM_SIZE)
+            .borderRadius(16)
+            .border({
+              width: this.activeIndex === index ? 2.5 : 1,
+              color: this.activeIndex === index ? '#8B5CF6' : '#444444'
+            })
+            .shadow(this.activeIndex === index ? {
+              radius: 20,
+              color: 'rgba(139, 92, 246, 0.4)',
+              offsetY: 0
+            } : undefined)
+
+            Text(item.name)
+              .fontSize(14)
+              .fontColor(this.activeIndex === index ? '#ffffff' : '#888888')
+              .fontWeight(this.activeIndex === index ? FontWeight.Medium : FontWeight.Normal)
+              .margin({ top: 8 })
+          }
+          .width(CARD_WIDTH)
+          .height(CARD_HEIGHT)
+          .alignItems(HorizontalAlign.Center)
+          .justifyContent(FlexAlign.Start)
+          .padding({ top: 16 })
+          // CircularGallery 模式：每张卡片独立定位
+          .position({
+            x: this.getTranslateX(index),
+            y: 0
+          })
+          .opacity(this.activeIndex === index ? 1 : Math.max(0.4, 1 - Math.abs(this.activeIndex - index) * 0.2))
+          .zIndex(this.activeIndex === index ? 10 : 5 - Math.abs(this.activeIndex - index))
+          // 3D 旋转
+          .rotate({
+            y: 1,
+            angle: this.getRotateY(index),
+            centerX: '50%',
+            centerY: '50%'
+          })
+        })
+      }
+      .width(CONTAINER_WIDTH)
+      .height(CONTAINER_HEIGHT)
+      .clip(true)
+      .borderRadius(20)
+      .margin({ top: -66, bottom: 0 })
+      .onAreaChange((_old: Area, newSize: Area) => {
+        this.containerWidth = newSize.width as number
+        this.containerHeight = newSize.height as number
+      })
+      // PanGesture
+      .gesture(
+        PanGesture({ direction: PanDirection.Horizontal })
+          .onActionStart((event: GestureEvent) => {
+            if (this.isAnimating) return
+            this.startLocalX = event.fingerList[0].localX
+            this.lastLocalX = this.startLocalX
+            this.startTime = Date.now()
+            this.panOffset = 0
+            this.velocityX = 0
+            this.startScrollOffset = this.scrollOffset
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            if (this.isAnimating) return
+            const x = event.fingerList[0].localX
+            const delta = x - this.lastLocalX
+            this.lastLocalX = x
+            this.panOffset = x - this.startLocalX
+            // 拖拽时直接更新 scrollOffset（不用 currentX）
+            this.scrollOffset -= delta
+            // 边界钳制
+            const minOffset = CARD_WIDTH / 2
+            const maxOffset = (ANIM_LIST.length - 1) * TRACK_ITEM_OFFSET + CARD_WIDTH / 2
+            if (this.scrollOffset < minOffset) this.scrollOffset = minOffset
+            if (this.scrollOffset > maxOffset) this.scrollOffset = maxOffset
+            const elapsed = Date.now() - this.startTime
+            if (elapsed > 0) {
+              this.velocityX = delta / elapsed * 1000
+            }
+          })
+          .onActionEnd(() => {
+            if (this.isAnimating) return
+            this.handleDragEnd()
+          })
+      )
+
+      // 指示器
+      Row() {
+        ForEach(ANIM_LIST, (dot: AnimInfo, idx: number) => {
+          Button()
+            .width(this.activeIndex === idx ? 10 : 6)
+            .height(this.activeIndex === idx ? 10 : 6)
+            .borderRadius(this.activeIndex === idx ? 5 : 3)
+            .backgroundColor(this.activeIndex === idx ? '#8B5CF6' : '#555555')
+            .animation({ duration: 150 })
+            .onClick(() => {
+              this.animateToIndex(idx)
+            })
+            .margin({ left: 3, right: 3 })
+        })
+      }
+      .margin({ top: 26 })
+
+      Button('确认选择')
+        .width(200)
+        .height(44)
+        .borderRadius(22)
+        .backgroundColor('#8B5CF6')
+        .fontColor('#ffffff')
+        .fontSize(16)
+        .fontWeight(FontWeight.Medium)
+        .margin({ top: 10, bottom: 10 })
+        .onClick(() => {
+          this.selectedIndex = this.activeIndex
+          this.onConfirm(this.activeIndex, ANIM_LIST[this.activeIndex].name)
+        })
+    }
+    .width('100%')
+    .height('100%')
+    .linearGradient({
+      direction: GradientDirection.Bottom,
+      colors: [['#c4b5fd', 0.0], ['#67e8f9', 0.3], ['#4a4780', 1.0]]
+    })
+  }
+
+  // 加载动画
+  private loadAnim(index: number) {
+    const item = ANIM_LIST[index]
+    console.info('loadAnim: ' + item.name)
+    const controller = this.controllerMap[index]
+    if (!controller) return
+    if (item.type === 'curve') {
+      this.loadCurveAnim(item.file, controller)
+    } else {
+      this.loadLottieAnim(item.file, controller)
+    }
+  }
+
+  // 曲线动画
+  private loadCurveAnim(curveName: string, controller: webview.WebviewController) {
+    const size = ANIM_SIZE
+    const cx = size / 2
+    const cy = size / 2
+    const sc = size / 22
+    controller.runJavaScript(`
+      try {
+        if (window._raf) { cancelAnimationFrame(window._raf); window._raf = null; }
+        if (window.currentAnim) { try { window.currentAnim.destroy(); } catch(e){} window.currentAnim = null; }
+        var c = document.getElementById('anim');
+        if (!c) { console.log('ERROR: #anim not found'); return; }
+        c.innerHTML = '';
+        var cv = document.createElement('canvas');
+        cv.width = ${size}; cv.height = ${size};
+        cv.style.width = '${size}px'; cv.style.height = '${size}px';
+        c.appendChild(cv);
+        var ctx = cv.getContext('2d');
+        if (!ctx) { console.log('ERROR: no ctx'); return; }
+        var W = ${size}, CX = ${cx}, CY = ${cy}, SC = ${sc};
+        var cfgs = {
+          roseFour: { n:70, ts:0.32, d:5400, fn: function(p,s){var t=p*6.283;var a=9.2+s*0.6;var r=a*(0.72+s*0.28)*Math.cos(4*t);return{x:CX+Math.cos(t)*r*SC,y:CY+Math.sin(t)*r*SC}}},
+          heartWave: { n:90, ts:0.18, d:8400, fn: function(p,s){var xl=Math.sqrt(3.3);var x=-xl+p*xl*2;var sr=Math.max(0,3.3-x*x);var w=0.9*Math.sqrt(sr)*Math.sin(6.4*3.14159*x);var cv2=Math.pow(Math.abs(x),2/3);return{x:CX+x*SC*2.8,y:8+(1.75-(cv2+w))*SC*2.9}}},
+          lissajous: { n:60, ts:0.34, d:6000, fn: function(p,s){var t=p*6.283;var a=SC*1.8+s*SC*0.5;return{x:CX+Math.sin(3*t+1.57)*a,y:CY+Math.sin(4*t)*a*0.92}}},
+          rose7: { n:60, ts:0.38, d:4600, fn: function(p,s){var t=p*6.283;return{x:CX+(7*Math.cos(t)-3*s*Math.cos(7*t))*SC,y:CY+(7*Math.sin(t)-3*s*Math.sin(7*t))*SC}}},
+          roseOrbit: { n:65, ts:0.42, d:5200, fn: function(p,s){var t=p*6.283;var r=7-2.7*s*Math.cos(7*t);return{x:CX+Math.cos(t)*r*SC,y:CY+Math.sin(t)*r*SC}}},
+          rose9: { n:60, ts:0.39, d:4700, fn: function(p,s){var t=p*6.283;return{x:CX+(7*Math.cos(t)-3*s*Math.cos(9*t))*SC,y:CY+(7*Math.sin(t)-3*s*Math.sin(9*t))*SC}}}
+        };
+        var cfg = cfgs['${curveName}'];
+        if (!cfg) { console.log('unknown curve'); return; }
+        var t0 = performance.now();
+        function render(now) {
+          var t = now - t0;
+          var prog = (t % cfg.d) / cfg.d;
+          var pp = (t % 4500) / 4500;
+          var s = 0.52 + ((Math.sin(pp * 6.283 + 0.55) + 1) / 2) * 0.48;
+          ctx.clearRect(0, 0, W, W);
+          ctx.beginPath(); ctx.strokeStyle = 'rgba(196,181,253,0.15)'; ctx.lineWidth = 3.5;
+          for (var i = 0; i <= 480; i++) { var pt = cfg.fn(i/480, s); if (i===0) ctx.moveTo(pt.x,pt.y); else ctx.lineTo(pt.x,pt.y); }
+          ctx.stroke();
+          for (var i = 0; i < cfg.n; i++) {
+            var tail = i/(cfg.n-1); var np = ((prog - tail*cfg.ts)%1+1)%1; var pt = cfg.fn(np, s);
+            var fade = Math.pow(1-tail, 0.56);
+            ctx.beginPath(); ctx.arc(pt.x, pt.y, 1+fade*3, 0, 6.283);
+            ctx.fillStyle = 'rgba(196,181,253,' + (0.12+fade*0.88) + ')'; ctx.fill();
+          }
+          window._raf = requestAnimationFrame(render);
+        }
+        window._raf = requestAnimationFrame(render);
+        console.log('curve started: ${curveName}');
+      } catch(e) { console.log('curve err: ' + e.message); }
+    `)
+  }
+
+  // Lottie 动画
+  private loadLottieAnim(fileName: string, controller: webview.WebviewController) {
+    this.context.resourceManager.getRawFileContent('lottie/' + fileName, (err: Error, data: Uint8Array) => {
+      if (err) { console.error('read fail: ' + err.message); return }
+      try {
+        const td = util.TextDecoder.create('utf-8', { ignoreBOM: true })
+        const json = td.decodeToString(new Uint8Array(data.buffer))
+        const esc = json.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, '\\n').replace(/\r/g, '\\r')
+        controller.runJavaScript(`
+          try {
+            if (window.currentAnim) { window.currentAnim.destroy(); }
+            var c = document.getElementById('anim');
+            c.innerHTML = '';
+            window.currentAnim = lottie.loadAnimation({
+              container: c, renderer: 'svg', loop: true, autoplay: true,
+              animationData: JSON.parse('${esc}')
+            });
+            console.log('lottie rendered OK');
+          } catch(e) { console.log('lottie err: ' + e.message); }
+        `)
+      } catch (e) { console.error('inject fail: ' + e) }
+    })
+  }
+}

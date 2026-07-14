@@ -1,0 +1,232 @@
+/**
+ * CircularGallery.ets — 3D 弧形画廊组件 v4（原生 ArkUI）
+ *
+ * 使用 setInterval 惯性滚动 + .rotate({angle}) Z轴旋转
+ * 无 animator/matrix4 等不存在的 API
+ */
+
+import { GalleryItem } from './types/WebGLTypes';
+
+// ── 接口定义（必须在组件外部）──
+
+interface CardTransform {
+  translateX: number;
+  translateY: number;
+  scale: number;
+  rotateZ: number;
+  opacity: number;
+  zIndex: number;
+}
+
+// ── 组件 ──
+
+@Component
+export struct CircularGallery {
+  @Prop items: GalleryItem[] = []
+  @Prop bend: number = 3
+  @Prop textColor: string = '#ffffff'
+  @Prop borderRadiusValue: number = 0.05
+  @Prop scrollSpeed: number = 2
+  @Prop scrollEase: number = 0.05
+
+  @State scrollOffset: number = 0
+  @State containerWidth: number = 0
+  @State containerHeight: number = 0
+
+  private isDragging: boolean = false
+  private dragStartX: number = 0
+  private dragStartOffset: number = 0
+  private velocity: number = 0
+  private intervalId: number = -1
+
+  private readonly cardWidth: number = 280
+  private readonly cardHeight: number = 380
+  private readonly cardGap: number = 20
+
+  // ── 弧形数学 ──
+
+  private sign(x: number): number {
+    if (x > 0) return 1;
+    if (x < 0) return -1;
+    return 0;
+  }
+
+  private calculateCardTransform(index: number): CardTransform {
+    const totalWidth: number = this.cardWidth + this.cardGap;
+    const centerX: number = this.containerWidth / 2;
+    const cardCenterX: number = index * totalWidth - this.scrollOffset + this.cardWidth / 2;
+    const dist: number = (cardCenterX - centerX) / Math.max(centerX, 1);
+
+    // 弧形弯曲（R 公式）
+    const H: number = this.containerWidth / 2;
+    const B_abs: number = Math.abs(this.bend * 50);
+    const R: number = B_abs > 1 ? (H * H + B_abs * B_abs) / (2 * B_abs) : 99999;
+    const effectiveX: number = Math.min(Math.abs(dist * H), H);
+    const arc: number = R - Math.sqrt(R * R - effectiveX * effectiveX);
+    const translateY: number = (this.containerHeight - this.cardHeight) / 2 + (this.bend > 0 ? arc : -arc);
+
+    // 缩放
+    const scale: number = 1 - Math.abs(dist) * 0.15;
+
+    // 透明度
+    const opacity: number = Math.max(0.4, 1 - Math.abs(dist) * 0.6);
+
+    // Z 轴旋转（弧形倾斜）
+    const angle: number = B_abs > 1 ? Math.asin(Math.min(effectiveX / R, 1.0)) * (180 / Math.PI) * 0.3 : 0;
+    const rotateZ: number = this.bend > 0
+      ? -this.sign(dist) * angle
+      : this.sign(dist) * angle;
+
+    return {
+      translateX: cardCenterX - this.cardWidth / 2,
+      translateY: translateY,
+      scale: scale,
+      rotateZ: rotateZ,
+      opacity: opacity,
+      zIndex: Math.round((1 - Math.abs(dist)) * 100)
+    };
+  }
+
+  // ── 惯性滚动（setInterval）──
+
+  private startInertiaScroll(): void {
+    if (this.intervalId !== -1) {
+      clearInterval(this.intervalId);
+    }
+
+    let currentVelocity: number = this.velocity;
+    const decay: number = 0.92;
+
+    this.intervalId = setInterval(() => {
+      currentVelocity *= decay;
+      this.scrollOffset += currentVelocity;
+
+      const maxScroll: number = Math.max(0, this.items.length * (this.cardWidth + this.cardGap) - this.containerWidth);
+      if (this.scrollOffset < 0) {
+        this.scrollOffset = 0;
+        currentVelocity = 0;
+      }
+      if (this.scrollOffset > maxScroll) {
+        this.scrollOffset = maxScroll;
+        currentVelocity = 0;
+      }
+      if (Math.abs(currentVelocity) < 0.5) {
+        clearInterval(this.intervalId);
+        this.intervalId = -1;
+        this.velocity = 0;
+      }
+    }, 16);
+  }
+
+  aboutToDisappear(): void {
+    if (this.intervalId !== -1) {
+      clearInterval(this.intervalId);
+    }
+  }
+
+  build() {
+    Stack() {
+      // 3D 弧形画廊
+      Stack() {
+        ForEach(this.items, (item: GalleryItem, index: number) => {
+          const t: CardTransform = this.calculateCardTransform(index);
+
+          Stack({ alignContent: Alignment.Center }) {
+            // 图片卡片
+            Stack() {
+              Image($r('app.media.' + item.image.replace('.png', '').replace('.jpg', '')))
+                .width('100%')
+                .height('100%')
+                .objectFit(ImageFit.Cover)
+                .borderRadius(this.borderRadiusValue * this.cardWidth)
+
+              Column()
+                .width('100%')
+                .height('100%')
+                .backgroundColor('rgba(0,0,0,0.05)')
+                .borderRadius(this.borderRadiusValue * this.cardWidth)
+            }
+            .width(this.cardWidth)
+            .height(this.cardHeight)
+            .shadow({
+              radius: 20,
+              color: 'rgba(0,0,0,0.4)',
+              offsetX: 0,
+              offsetY: 10
+            })
+
+            // 文字标签
+            Text(item.text)
+              .fontSize(16)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.textColor)
+              .margin({ top: this.cardHeight + 10 })
+              .opacity(t.opacity)
+          }
+          .position({
+            x: t.translateX,
+            y: t.translateY
+          })
+          .scale({
+            x: t.scale,
+            y: t.scale
+          })
+          .rotate({
+            angle: t.rotateZ,
+            centerX: this.cardWidth / 2,
+            centerY: this.cardHeight / 2
+          })
+          .opacity(t.opacity)
+          .zIndex(t.zIndex)
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .clip(true)
+      .gesture(
+        PanGesture()
+          .onActionStart((event: GestureEvent) => {
+            this.isDragging = true;
+            this.dragStartX = event.fingerList[0].localX;
+            this.dragStartOffset = this.scrollOffset;
+            this.velocity = 0;
+            if (this.intervalId !== -1) {
+              clearInterval(this.intervalId);
+              this.intervalId = -1;
+            }
+          })
+          .onActionUpdate((event: GestureEvent) => {
+            if (!this.isDragging) return;
+            const deltaX: number = this.dragStartX - event.fingerList[0].localX;
+            this.scrollOffset = this.dragStartOffset + deltaX * this.scrollSpeed * 0.5;
+            this.velocity = -event.offsetX * 0.5;
+
+            const maxScroll: number = Math.max(0, this.items.length * (this.cardWidth + this.cardGap) - this.containerWidth);
+            if (this.scrollOffset < 0) {
+              this.scrollOffset = 0;
+            }
+            if (this.scrollOffset > maxScroll) {
+              this.scrollOffset = maxScroll;
+            }
+          })
+          .onActionEnd(() => {
+            this.isDragging = false;
+            this.startInertiaScroll();
+          })
+      )
+      .onAreaChange((_old: Area, newArea: Area) => {
+        this.containerWidth = newArea.width as number;
+        this.containerHeight = newArea.height as number;
+      })
+
+      // 提示
+      Text('← 左右滑动浏览 →')
+        .fontSize(12)
+        .fontColor('rgba(255,255,255,0.3)')
+        .position({ x: '50%', y: '90%' })
+        .translate({ x: '-50%' })
+    }
+    .width('100%')
+    .height('100%')
+  }
+}

@@ -1,0 +1,165 @@
+/**
+ * MediaInstance.ets — 单个媒体实例
+ * 管理单张图片的纹理、位置、弧形弯曲和渲染
+ */
+
+import { MediaParams, ScrollState, Viewport, Screen, Vec3 } from './types/WebGLTypes';
+import { sign, createModelViewMatrix } from './MathUtils';
+
+export class MediaInstance {
+  private gl: object;
+  private program: object;
+  private image: string;
+  private text: string;
+  private index: number;
+  private length: number;
+  private bend: number;
+  private textColor: string;
+  private borderRadiusValue: number;
+  private font: string;
+
+  private planePosition: Vec3 = { x: 0, y: 0, z: 0 };
+  private planeRotation: Vec3 = { x: 0, y: 0, z: 0 };
+  private planeScale: Vec3 = { x: 1, y: 1, z: 1 };
+
+  private extra: number = 0;
+  private speed: number = 0;
+  private x: number = 0;
+  private width: number = 0;
+  private widthTotal: number = 0;
+  private padding: number = 2;
+
+  private texture: object | null = null;
+  private titleTexture: object | null = null;
+  private viewport: Viewport = { width: 0, height: 0 };
+
+  constructor(params: MediaParams) {
+    this.gl = params.gl;
+    this.image = params.image;
+    this.text = params.text;
+    this.index = params.index;
+    this.length = params.length;
+    this.bend = params.bend;
+    this.textColor = params.textColor;
+    this.borderRadiusValue = params.borderRadiusValue;
+    this.font = params.font;
+    this.program = params.program;
+    this.viewport = params.viewport;
+
+    this.loadTexture();
+    this.onResize(params.screen, params.viewport);
+  }
+
+  private loadTexture(): void {
+    const gl = this.gl as Record<string, Function>;
+    const glConst = this.gl as Record<string, number>;
+
+    this.texture = gl.createTexture();
+    gl.bindTexture(glConst.TEXTURE_2D, this.texture);
+    // 占位灰色像素
+    gl.texImage2D(
+      glConst.TEXTURE_2D, 0, glConst.RGBA,
+      1, 1, 0, glConst.RGBA, glConst.UNSIGNED_BYTE,
+      new Uint8Array([128, 128, 128, 255])
+    );
+    console.info('[MediaInstance] Loading image:', this.image);
+  }
+
+  update(scroll: ScrollState, direction: string): void {
+    this.planePosition.x = this.x - scroll.current - this.extra;
+    const posX: number = this.planePosition.x;
+    const H: number = this.viewport.width / 2;
+
+    // 弧形弯曲计算
+    if (this.bend === 0) {
+      this.planePosition.y = 0;
+      this.planeRotation.z = 0;
+    } else {
+      const B_abs: number = Math.abs(this.bend);
+      const R: number = (H * H + B_abs * B_abs) / (2 * B_abs);
+      const effectiveX: number = Math.min(Math.abs(posX), H);
+      const arc: number = R - Math.sqrt(R * R - effectiveX * effectiveX);
+      if (this.bend > 0) {
+        this.planePosition.y = -arc;
+        this.planeRotation.z = -sign(posX) * Math.asin(Math.min(effectiveX / R, 1));
+      } else {
+        this.planePosition.y = arc;
+        this.planeRotation.z = sign(posX) * Math.asin(Math.min(effectiveX / R, 1));
+      }
+    }
+
+    this.speed = scroll.current - scroll.last;
+
+    // 无限循环
+    const planeOffset: number = this.planeScale.x / 2;
+    const viewportOffset: number = this.viewport.width / 2;
+    const isBefore: boolean = this.planePosition.x + planeOffset < -viewportOffset;
+    const isAfter: boolean = this.planePosition.x - planeOffset > viewportOffset;
+
+    if (direction === 'right' && isBefore) {
+      this.extra -= this.widthTotal;
+    }
+    if (direction === 'left' && isAfter) {
+      this.extra += this.widthTotal;
+    }
+  }
+
+  render(projectionMatrix: Float32Array): void {
+    const gl = this.gl as Record<string, Function>;
+    const glConst = this.gl as Record<string, number>;
+
+    const modelViewMatrix: Float32Array = createModelViewMatrix(
+      this.planePosition.x, this.planePosition.y, this.planePosition.z,
+      this.planeRotation.z,
+      this.planeScale.x, this.planeScale.y
+    );
+
+    // 设置 uniform
+    const mvLoc = gl.getUniformLocation(this.program, 'modelViewMatrix');
+    const projLoc = gl.getUniformLocation(this.program, 'projectionMatrix');
+    gl.uniformMatrix4fv(mvLoc, false, modelViewMatrix);
+    gl.uniformMatrix4fv(projLoc, false, projectionMatrix);
+
+    // 绑定纹理
+    const tMapLoc = gl.getUniformLocation(this.program, 'tMap');
+    gl.activeTexture(glConst.TEXTURE0);
+    gl.bindTexture(glConst.TEXTURE_2D, this.texture);
+    gl.uniform1i(tMapLoc, 0);
+
+    // 设置尺寸 uniform
+    const imgSizeLoc = gl.getUniformLocation(this.program, 'uImageSizes');
+    const planeSizeLoc = gl.getUniformLocation(this.program, 'uPlaneSizes');
+    const radiusLoc = gl.getUniformLocation(this.program, 'uBorderRadius');
+    gl.uniform2f(imgSizeLoc, 800, 600);
+    gl.uniform2f(planeSizeLoc, this.planeScale.x, this.planeScale.y);
+    gl.uniform1f(radiusLoc, this.borderRadiusValue);
+
+    // 绘制
+    gl.drawElements(glConst.TRIANGLES, 6 * 100 * 50, glConst.UNSIGNED_SHORT, 0);
+  }
+
+  onResize(screen: Screen, viewport: Viewport): void {
+    this.viewport = viewport;
+    const localScale: number = screen.height / 1500;
+    this.planeScale.y = (viewport.height * (900 * localScale)) / screen.height;
+    this.planeScale.x = (viewport.width * (700 * localScale)) / screen.width;
+    this.padding = 2;
+    this.width = this.planeScale.x + this.padding;
+    this.widthTotal = this.width * this.length;
+    this.x = this.width * this.index;
+  }
+
+  getWidth(): number {
+    return this.width;
+  }
+
+  destroy(): void {
+    const gl = this.gl as Record<string, Function>;
+    if (this.texture !== null) {
+      gl.deleteTexture(this.texture);
+    }
+    if (this.titleTexture !== null) {
+      gl.deleteTexture(this.titleTexture);
+    }
+  }
+}

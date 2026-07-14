@@ -1,0 +1,196 @@
+/**
+ * CircularGallery.ets — 3D 弧形画廊组件 v2（原生 ArkUI）
+ *
+ * 融合方案：List 架构（类型安全）+ Kimi 精确弧形数学 + 3D 旋转
+ *
+ * 特性：
+ * - 水平 List 滚动（内置弹性效果）
+ * - 精确弧形弯曲（R/radius/asin 公式，同 WebGL 原版）
+ * - rotateY（边缘卡片朝向中心）+ rotateZ（弧形倾斜）
+ * - 中心项最大最亮，边缘项缩小偏移变暗
+ * - 无 any/unknown 类型，ArkTS 安全
+ */
+
+import { GalleryItem } from './types/WebGLTypes';
+
+@Component
+export struct CircularGallery {
+  @Prop items: GalleryItem[] = []
+  @Prop bend: number = 3
+  @Prop textColor: string = '#ffffff'
+  @Prop borderRadiusValue: number = 0.05
+  @Prop scrollSpeed: number = 2
+  @Prop scrollEase: number = 0.05
+
+  @State firstVisible: number = 0
+  @State lastVisible: number = 0
+  @State containerWidth: number = 0
+
+  // 卡片尺寸
+  private cardWidth: number = 280
+  private cardHeight: number = 380
+
+  build() {
+    Column() {
+      List({ space: 16 }) {
+        ForEach(this.items, (item: GalleryItem, index: number) => {
+          ListItem() {
+            this.GalleryCard(item, index)
+          }
+          .width(this.cardWidth)
+          .height(this.cardHeight)
+        })
+      }
+      .width('100%')
+      .height('100%')
+      .listDirection(Axis.Horizontal)
+      .edgeEffect(EdgeEffect.Spring)
+      .lanes(1)
+      .onScrollIndex((first: number, last: number) => {
+        this.firstVisible = first;
+        this.lastVisible = last;
+      })
+      .onAreaChange((_old: Area, newArea: Area) => {
+        this.containerWidth = newArea.width as number;
+      })
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  GalleryCard(item: GalleryItem, index: number) {
+    Column() {
+      // 图片区域
+      Stack() {
+        Image($r('app.media.' + item.image.replace('.png', '').replace('.jpg', '')))
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+
+        // 底部渐变遮罩
+        Column()
+          .width('100%')
+          .height('40%')
+          .linearGradient({
+            direction: GradientDirection.Bottom,
+            colors: [['rgba(0,0,0,0.6)', 0.0], ['rgba(0,0,0,0)', 1.0]]
+          })
+          .align(Alignment.Bottom)
+      }
+      .width('100%')
+      .height(300)
+      .borderRadius({ topLeft: 16, topRight: 16 })
+      .clip(true)
+
+      // 文字区域
+      Text(item.text)
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.textColor)
+        .width('100%')
+        .height(80)
+        .textAlign(TextAlign.Center)
+        .backgroundColor('#1a1a2e')
+        .borderRadius({ bottomLeft: 16, bottomRight: 16 })
+    }
+    .width(this.cardWidth)
+    .height(this.cardHeight)
+    .borderRadius(16)
+    .clip(true)
+    .shadow({
+      radius: 12,
+      color: 'rgba(0,0,0,0.3)',
+      offsetX: 0,
+      offsetY: 4
+    })
+    .scale({
+      x: this.getItemScale(index),
+      y: this.getItemScale(index)
+    })
+    .offset({ y: this.getItemArcOffset(index) })
+    .rotate({
+      x: 0,
+      y: this.getItemRotateY(index),
+      z: this.getItemRotateZ(index)
+    })
+    .opacity(this.getItemOpacity(index))
+    .zIndex(this.getItemZIndex(index))
+    .animation({
+      duration: 300,
+      curve: Curve.EaseOut
+    })
+  }
+
+  // ── 弧形数学（与 WebGL 原版相同公式）──
+
+  // 有符号距离：负=左，正=右，0=中心（归一化 -1~1）
+  private getSignedDistance(index: number): number {
+    const center: number = (this.firstVisible + this.lastVisible) / 2;
+    const range: number = Math.max((this.lastVisible - this.firstVisible) / 2, 1);
+    const dist: number = (index - center) / range;
+    if (dist > 1.0) return 1.0;
+    if (dist < -1.0) return -1.0;
+    return dist;
+  }
+
+  // 缩放：中心 1.0 → 边缘 0.7
+  private getItemScale(index: number): number {
+    const d: number = Math.abs(this.getSignedDistance(index));
+    return 1.0 - d * 0.3;
+  }
+
+  // 弧形垂直偏移（精确公式：R = (H² + B²) / (2B)）
+  private getItemArcOffset(index: number): number {
+    const dist: number = this.getSignedDistance(index);
+    const H: number = this.containerWidth / 2;
+    const B_abs: number = Math.abs(this.bend * 30); // 弯曲强度缩放
+
+    if (B_abs < 1) return 0;
+
+    const R: number = (H * H + B_abs * B_abs) / (2 * B_abs);
+    const effectiveX: number = Math.min(Math.abs(dist * H), H);
+    const arc: number = R - Math.sqrt(R * R - effectiveX * effectiveX);
+
+    // bend > 0 向下弯曲，bend < 0 向上弯曲
+    return this.bend > 0 ? arc : -arc;
+  }
+
+  // Y 轴旋转：边缘卡片朝向中心（最大 ±15°）
+  private getItemRotateY(index: number): number {
+    const dist: number = this.getSignedDistance(index);
+    return -dist * 15;
+  }
+
+  // Z 轴旋转：弧形倾斜角（asin 公式）
+  private getItemRotateZ(index: number): number {
+    const dist: number = this.getSignedDistance(index);
+    const H: number = this.containerWidth / 2;
+    const B_abs: number = Math.abs(this.bend * 30);
+
+    if (B_abs < 1 || H < 1) return 0;
+
+    const R: number = (H * H + B_abs * B_abs) / (2 * B_abs);
+    const effectiveX: number = Math.min(Math.abs(dist * H), H);
+    const angle: number = Math.asin(Math.min(effectiveX / R, 1.0)) * (180 / Math.PI) * 0.3;
+
+    // 符号：弧形向下时边缘向外倾斜，向上时向内
+    if (this.bend > 0) {
+      return dist > 0 ? -angle : angle;
+    } else {
+      return dist > 0 ? angle : -angle;
+    }
+  }
+
+  // 透明度：中心 1.0 → 边缘 0.4
+  private getItemOpacity(index: number): number {
+    const d: number = Math.abs(this.getSignedDistance(index));
+    return 1.0 - d * 0.6;
+  }
+
+  // 层级：中心最高，边缘最低（避免边缘卡片遮盖中心）
+  private getItemZIndex(index: number): number {
+    const d: number = Math.abs(this.getSignedDistance(index));
+    return Math.round((1.0 - d) * 100);
+  }
+}

@@ -1,0 +1,1642 @@
+﻿﻿﻿<!DOCTYPE html>
+
+<html lang="zh">
+
+<head>
+
+<meta charset="UTF-8">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+
+<title>溢出笔记 - 音乐播放器</title>
+
+<style>
+
+:root {
+  --primary: #c4b5fd;
+  --primary-alpha: rgba(196,181,253,0.18);
+  --primary-shadow: rgba(196,181,253,0.45);
+  --primary-glow: rgba(196,181,253,0.2);
+  --bg: #1a1a2e;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html, body {
+
+  width: 100%; height: 100%;
+
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+
+  overflow: hidden;
+
+  background: var(--bg);
+
+}
+
+
+
+/* ═══ 背景 ═══ */
+
+.bg {
+
+  position: fixed; inset: 0; z-index: 0;
+
+  pointer-events: none;
+
+}
+
+.bg img {
+
+  width: 100%; height: 100%; object-fit: cover;
+
+}
+
+.bg-overlay {
+
+  position: absolute; inset: 0;
+
+  backdrop-filter: blur(40px);
+
+  -webkit-backdrop-filter: blur(40px);
+
+  background: rgba(0, 0, 0, 0.45);
+
+}
+
+
+
+/* ═══ 主容器 ═══ */
+
+.container {
+
+  position: relative; z-index: 1;
+
+  width: 100%; max-width: 430px;
+
+  min-height: 100vh;
+
+  margin: 0 auto;
+
+  display: flex; flex-direction: column;
+
+  align-items: center;
+
+  padding: 0 24px;
+
+}
+
+
+
+/* ═══ 水印 ═══ */
+
+.watermark {
+
+  color: rgba(255,255,255,0.3);
+
+  font-size: 11px;
+
+  letter-spacing: 0.3em;
+
+  font-weight: 300;
+
+  text-transform: uppercase;
+
+  user-select: none;
+
+  margin-top: 40px;
+
+}
+
+.watermark-bottom {
+
+  margin-top: auto;
+
+  margin-bottom: 32px;
+
+}
+
+
+
+/* ═══ 场景标签 ═══ */
+
+.scenes {
+
+  width: 100%;
+
+  overflow-x: auto;
+
+  -webkit-overflow-scrolling: touch;
+
+  scrollbar-width: none;
+
+  margin-top: 24px;
+
+}
+
+.scenes::-webkit-scrollbar { display: none; }
+
+.scenes-inner {
+
+  display: flex; gap: 12px;
+
+  width: max-content;
+
+}
+
+.scene-chip {
+
+  padding: 8px 20px;
+
+  border-radius: 999px;
+
+  font-size: 13px;
+
+  font-weight: 500;
+
+  white-space: nowrap;
+
+  user-select: none;
+
+  border: none;
+
+  cursor: pointer;
+
+  transition: all 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+
+  background: rgba(255,255,255,0.1);
+
+  color: #fff;
+
+  backdrop-filter: blur(8px);
+
+  -webkit-backdrop-filter: blur(8px);
+
+}
+
+.scene-chip.active {
+
+  background: var(--primary);
+
+  color: var(--bg);
+
+  box-shadow: 0 4px 20px var(--primary-glow);
+
+}
+
+
+
+/* ═══ 封面 + CD ═══ */
+
+.album-area {
+
+  position: relative;
+
+  width: 300px; height: 240px;
+
+  margin-top: 40px;
+
+}
+
+
+
+/* CD 唱片 */
+
+.cd {
+
+  position: absolute;
+
+  width: 220px; height: 220px;
+
+  top: 10px; left: 50px;
+
+  z-index: 1;
+
+  transform: translateX(0);
+
+  transition: transform 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+
+}
+
+.cd.out { transform: translateX(130px); }
+
+.cd-disc {
+
+  width: 100%; height: 100%;
+
+  border-radius: 50%;
+
+  position: relative;
+
+  overflow: hidden;
+
+  box-shadow: 0 8px 40px rgba(0,0,0,0.6), 0 2px 8px rgba(0,0,0,0.4);
+
+}
+
+.cd-base {
+
+  position: absolute; inset: 0; border-radius: 50%;
+
+  background: conic-gradient(from 0deg, #c8c8c8, #e8e8e8, #b0b0b0, #d8d8d8, #c0c0c0, #ececec, #c8c8c8);
+
+}
+
+.cd-rainbow {
+
+  position: absolute; inset: 0; border-radius: 50%;
+
+  background: conic-gradient(from 30deg, rgba(255,80,80,0.18), rgba(255,200,50,0.18), rgba(80,255,120,0.18), rgba(80,200,255,0.18), rgba(180,80,255,0.18), rgba(255,80,80,0.18));
+
+}
+
+.cd-grooves {
+
+  position: absolute; inset: 0; border-radius: 50%;
+
+  background: radial-gradient(circle, transparent 18%, rgba(0,0,0,0.06) 19%, transparent 22%, rgba(0,0,0,0.04) 28%, transparent 31%, rgba(0,0,0,0.05) 38%, transparent 41%, rgba(0,0,0,0.04) 50%, transparent 53%, rgba(0,0,0,0.04) 62%, transparent 65%, rgba(0,0,0,0.03) 75%, transparent 78%);
+
+}
+
+.cd-hub-dark {
+
+  position: absolute; inset: 0; border-radius: 50%;
+
+  background: radial-gradient(circle, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.3) 15%, transparent 22%);
+
+}
+
+.cd-hub {
+
+  position: absolute;
+
+  top: 50%; left: 50%;
+
+  transform: translate(-50%, -50%);
+
+  width: 46px; height: 46px;
+
+  border-radius: 50%;
+
+  background: radial-gradient(circle at 40% 38%, #e74c3c 0%, #c0392b 50%, #922b21 100%);
+
+  box-shadow: 0 2px 10px rgba(0,0,0,0.5);
+
+}
+
+.cd-hole {
+
+  position: absolute;
+
+  top: 50%; left: 50%;
+
+  transform: translate(-50%, -50%);
+
+  width: 12px; height: 12px;
+
+  border-radius: 50%;
+
+  background: rgba(255,255,255,0.85);
+
+}
+
+.cd-text {
+
+  position: absolute; inset: 0;
+
+  width: 100%; height: 100%;
+
+}
+
+
+
+/* 旋转动画 */
+
+@keyframes cdSpin {
+
+  from { transform: rotate(0deg); }
+
+  to { transform: rotate(360deg); }
+
+}
+
+.cd-disc.spinning {
+
+  animation: cdSpin 20s linear infinite;
+
+}
+
+
+
+/* 专辑封面 */
+
+.album-cover {
+
+  position: absolute;
+
+  top: 0; left: 0;
+
+  width: 240px; height: 240px;
+
+  border-radius: 8px;
+
+  overflow: hidden;
+
+  z-index: 2;
+
+  box-shadow: 0 20px 40px rgba(0,0,0,0.45);
+
+}
+
+.album-cover img {
+
+  width: 100%; height: 100%; object-fit: cover;
+
+}
+
+.album-overlay {
+
+  position: absolute; inset: 0;
+
+  background: linear-gradient(to top, rgba(10,8,30,0.65) 0%, transparent 55%);
+
+  display: flex; flex-direction: column;
+
+  justify-content: flex-end;
+
+  padding: 16px;
+
+}
+
+.album-overlay .title {
+
+  color: rgba(255,255,255,0.95);
+
+  font-size: 11px; font-weight: 700;
+
+  letter-spacing: 0.12em; line-height: 1.3;
+
+}
+
+.album-overlay .sub {
+
+  color: rgba(255,255,255,0.5);
+
+  font-size: 9px; letter-spacing: 0.1em; margin-top: 2px;
+
+}
+
+.album-overlay .author {
+
+  color: rgba(255,255,255,0.25);
+
+  font-size: 8px; letter-spacing: 0.08em; margin-top: 10px;
+
+}
+
+
+
+/* ═══ 歌曲信息 ═══ */
+
+.song-info {
+
+  margin-top: 32px; text-align: center;
+
+}
+
+.song-title {
+
+  color: #fff; font-size: 20px;
+
+  font-weight: 600; letter-spacing: 0.05em;
+
+}
+
+.song-artist {
+
+  color: rgba(255,255,255,0.5);
+
+  font-size: 14px; margin-top: 4px; font-weight: 300;
+
+}
+
+
+
+/* ═══ 歌词 ═══ */
+
+.lyrics {
+
+  margin-top: 20px; text-align: center; padding: 0 16px;
+
+}
+
+.lyrics p {
+
+  color: rgba(255,255,255,0.7);
+
+  font-size: 13px; line-height: 1.7;
+
+}
+
+
+
+/* ═══ 进度条 ═══ */
+
+.progress-section {
+
+  width: 85%; margin-top: 32px;
+
+}
+
+.progress-bar {
+
+  position: relative;
+
+  height: 4px; border-radius: 2px;
+
+  background: rgba(255,255,255,0.1);
+
+  cursor: pointer;
+
+}
+
+.progress-fill {
+
+  position: absolute; top: 0; left: 0;
+
+  height: 100%; border-radius: 2px;
+
+  background: linear-gradient(to right, var(--primary), #67e8f9);
+
+  transition: width 0.9s linear;
+
+}
+
+.progress-thumb {
+
+  position: absolute; top: 50%;
+
+  transform: translate(-50%, -50%);
+
+  width: 12px; height: 12px;
+
+  border-radius: 50%;
+
+  background: #fff;
+
+  opacity: 0;
+
+  box-shadow: 0 0 10px var(--primary-shadow);
+
+  transition: opacity 0.3s, left 0.9s linear;
+
+}
+
+.progress-bar:hover .progress-thumb { opacity: 1; }
+
+.time-display {
+
+  display: flex; justify-content: space-between;
+
+  margin-top: 8px;
+
+}
+
+.time-display span {
+
+  color: rgba(255,255,255,0.5);
+
+  font-size: 11px;
+
+  font-variant-numeric: tabular-nums;
+
+}
+
+
+
+/* ═══ 控件 ═══ */
+
+.controls {
+
+  display: flex;
+
+  align-items: center;
+
+  justify-content: space-between;
+
+  width: 85%;
+
+  margin-top: 28px;
+
+  margin-bottom: 40px;
+
+}
+
+.ctrl-btn {
+
+  background: none; border: none;
+
+  color: rgba(255,255,255,0.6);
+
+  cursor: pointer; padding: 8px;
+
+  transition: all 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+
+}
+
+.ctrl-btn:hover { color: #fff; }
+
+.ctrl-btn svg { display: block; }
+
+.play-btn {
+
+  width: 56px; height: 56px;
+
+  border-radius: 50%;
+
+  background: var(--primary);
+
+  color: #1a1a2e;
+
+  border: none; cursor: pointer;
+
+  display: flex; align-items: center; justify-content: center;
+
+  box-shadow: 0 8px 28px var(--primary-shadow);
+
+  transition: transform 0.3s;
+
+}
+
+.play-btn:hover { transform: scale(1.05); }
+
+.play-btn:active { transform: scale(0.95); }
+
+
+
+/* 场景分类 Tab */
+
+.scene-tabs {
+
+  display: flex; gap: 8px;
+
+  width: 100%; margin-top: 20px;
+
+  justify-content: center;
+
+}
+
+.scene-tab {
+
+  padding: 6px 18px;
+
+  border-radius: 999px;
+
+  font-size: 13px; font-weight: 500;
+
+  white-space: nowrap;
+
+  user-select: none;
+
+  border: none; cursor: pointer;
+
+  transition: all 0.4s;
+
+  background: rgba(255,255,255,0.06);
+
+  color: rgba(255,255,255,0.6);
+
+}
+
+.scene-tab.active {
+
+  background: var(--primary-alpha);
+
+  color: var(--primary);
+
+  font-weight: 600;
+
+}
+
+/* ??? ????? ??? */
+body.focus { background: #1e1a14; }
+body.focus .play-btn {
+  background: #f0c38d;
+  box-shadow: 0 8px 28px rgba(240,195,141,0.45);
+}
+body.focus .progress-fill {
+  background: linear-gradient(to right, #f0c38d, #67e8f9);
+}
+body.focus .progress-thumb {
+  box-shadow: 0 0 10px rgba(240,195,141,0.45);
+}
+body.focus .scene-chip.active {
+  background: #f0c38d;
+  color: #1e1a14;
+  box-shadow: 0 4px 20px rgba(240,195,141,0.2);
+}
+body.focus .scene-tab.active {
+  background: rgba(240,195,141,0.18);
+  color: #f0c38d;
+}
+body.focus .bg-overlay {
+  background: rgba(30, 26, 20, 0.7);
+}
+
+
+/* ??? ?? ??? */
+body.sleep { background: #0f1520; }
+body.sleep .play-btn {
+  background: #8bb4d9;
+  box-shadow: 0 8px 28px rgba(139,180,217,0.45);
+}
+body.sleep .progress-fill {
+  background: linear-gradient(to right, #8bb4d9, #67e8f9);
+}
+body.sleep .progress-thumb {
+  box-shadow: 0 0 10px rgba(139,180,217,0.45);
+}
+body.sleep .scene-chip.active {
+  background: #8bb4d9;
+  color: #0f1520;
+  box-shadow: 0 4px 20px rgba(139,180,217,0.2);
+}
+body.sleep .scene-tab.active {
+  background: rgba(139,180,217,0.18);
+  color: #8bb4d9;
+}
+body.sleep .bg-overlay {
+  background: rgba(15, 21, 32, 0.7);
+}
+
+
+</style>
+
+</head>
+
+<body>
+
+
+
+<!-- 背景 -->
+
+<div class="bg">
+
+  <img id="bgImg" src="" alt="">
+
+  <div class="bg-overlay"></div>
+
+</div>
+
+
+
+<!-- 主容器 -->
+
+<div class="container">
+
+  <p class="watermark">@溢出笔记</p>
+
+
+
+  <!-- 场景标签 -->
+
+  <div class="scenes">
+
+    <div class="scene-tabs" id="sceneTabs"></div>
+
+    <div class="scenes-inner" id="sceneChips"></div>
+
+  </div>
+
+
+
+  <!-- 封面 + CD -->
+
+  <div class="album-area">
+
+    <div class="cd" id="cdEl">
+
+      <div class="cd-disc" id="cdDisc">
+
+        <div class="cd-base"></div>
+
+        <div class="cd-rainbow"></div>
+
+        <div class="cd-grooves"></div>
+
+        <div class="cd-hub-dark"></div>
+
+        <svg class="cd-text" viewBox="0 0 220 220">
+
+          <defs>
+
+            <path id="arc-top" d="M 28,110 A 82,82 0 0,1 192,110"/>
+
+            <path id="arc-sub" d="M 50,148 A 65,65 0 0,0 170,148"/>
+
+          </defs>
+
+          <text fill="rgba(40,40,40,0.75)" font-size="8.5" font-family="sans-serif" letter-spacing="2">
+
+            <textPath href="#arc-top" startOffset="50%" text-anchor="middle">HEAD IN THE CLOUDS</textPath>
+
+          </text>
+
+          <text fill="rgba(40,40,40,0.5)" font-size="6.5" font-family="sans-serif" letter-spacing="1">
+
+            <textPath href="#arc-sub" startOffset="50%" text-anchor="middle">hayd / changes-ep</textPath>
+
+          </text>
+
+        </svg>
+
+        <div class="cd-hub"></div>
+
+        <div class="cd-hole"></div>
+
+      </div>
+
+    </div>
+
+    <div class="album-cover">
+
+      <img id="albumImg" src="" alt="">
+
+      <div class="album-overlay">
+
+        <p class="title">HEAD IN THE CLOUDS</p>
+
+        <p class="sub">HAYD / CHANGES EP</p>
+
+        <p class="author">Smalluo</p>
+
+      </div>
+
+    </div>
+
+  </div>
+
+
+
+  <!-- 歌曲信息 -->
+
+  <div class="song-info">
+
+    <h2 class="song-title" id="songTitle">Head In The Clouds</h2>
+
+    <p class="song-artist" id="songArtist">HAYD / Changes EP</p>
+
+  </div>
+
+
+
+  <!-- 歌词 -->
+
+  <div class="lyrics">
+
+    <p id="lyricEn">maybe that's why we had our heads in the clouds</p>
+
+    <p id="lyricZh">或许这既是缘由 我们再云端遐思</p>
+
+  </div>
+
+
+
+  <!-- 进度条 -->
+
+  <div class="progress-section">
+
+    <div class="progress-bar" id="progressBar">
+
+      <div class="progress-fill" id="progressFill"></div>
+
+      <div class="progress-thumb" id="progressThumb"></div>
+
+    </div>
+
+    <div class="time-display">
+
+      <span id="currentTime">0:00</span>
+
+      <span id="totalTime">3:45</span>
+
+    </div>
+
+  </div>
+
+
+
+  <!-- 控件 -->
+
+  <div class="controls">
+
+    <!-- 循环 -->
+
+    <button class="ctrl-btn" id="btnRepeat" onclick="toggleRepeat()">
+
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+
+        <polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+
+        <polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+
+      </svg>
+
+    </button>
+
+    <!-- 上一首 -->
+
+    <button class="ctrl-btn" onclick="prevTrack()">
+
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+
+        <polygon points="19 20 9 12 19 4 19 20"/><line x1="5" y1="19" x2="5" y2="5"/>
+
+      </svg>
+
+    </button>
+
+    <!-- 播放/暂停 -->
+
+    <button class="play-btn" id="btnPlay" onclick="togglePlay()">
+
+      <svg id="iconPlay" width="22" height="22" viewBox="0 0 24 24" fill="#1a1a2e" stroke="none">
+
+        <polygon points="5 3 19 12 5 21 5 3"/>
+
+      </svg>
+
+      <svg id="iconPause" width="22" height="22" viewBox="0 0 24 24" fill="#1a1a2e" stroke="none" style="display:none">
+
+        <rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>
+
+      </svg>
+
+    </button>
+
+    <!-- 下一首 -->
+
+    <button class="ctrl-btn" onclick="nextTrack()">
+
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+
+        <polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/>
+
+      </svg>
+
+    </button>
+
+    <!-- 播放列表 -->
+
+    <button class="ctrl-btn" onclick="showPlaylist()">
+
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+
+        <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/>
+
+        <line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/>
+
+        <line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
+
+      </svg>
+
+    </button>
+
+  </div>
+
+
+
+  <p class="watermark watermark-bottom">@溢出笔记</p>
+
+
+
+  <!-- 播放列表弹窗 -->
+
+  <div id="playlistOverlay" style="display:none; position:fixed; inset:0; z-index:100; background:rgba(0,0,0,0.5); flex-direction:column; justify-content:flex-end; opacity:0; transition:opacity 0.3s;">
+
+    <div style="background:#2a2a3e; border-radius:16px 16px 0 0; padding:20px 24px 32px; max-height:60vh; overflow-y:auto;">
+
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+
+        <span style="color:#fff; font-size:16px; font-weight:600;">播放列表</span>
+
+        <button onclick="showPlaylist()" style="background:none; border:none; color:rgba(255,255,255,0.5); font-size:20px; cursor:pointer;">&times;</button>
+
+      </div>
+
+      <div id="playlistItems"></div>
+
+    </div>
+
+  </div>
+
+</div>
+
+
+
+<script>
+
+// ═══ 数据 ═══
+
+const SCENES = [
+
+  { name: 'Rain',      artist: '白噪音',   bg: '../scenes/rainy-window.png',   album: '../scenes/rainy-window.png',   lyricEn: "maybe that's why we had our heads in the clouds", lyricZh: '或许这既是缘由 我们再云端遐思' },
+
+  { name: 'Ocean',     artist: '自然之声', bg: '../scenes/ocean-dawn.png',      album: '../scenes/ocean-dawn.png',      lyricEn: 'the waves keep crashing on the shore',            lyricZh: '海浪不断拍打着岸边' },
+
+  { name: 'Forest',    artist: '自然之声', bg: '../scenes/mountain-forest.png', album: '../scenes/mountain-forest.png', lyricEn: 'lost in the whisper of the trees',                lyricZh: '迷失在树木的低语中' },
+
+  { name: 'Cafe',      artist: '环境音',   bg: '../scenes/city-night.png',      album: '../scenes/city-night.png',      lyricEn: 'rainy afternoon at the corner cafe',              lyricZh: '雨后的午后 在街角咖啡馆' },
+
+  { name: 'Piano',     artist: '坂本龙一', bg: '../scenes/cherry-blossom.png',  album: '../scenes/cherry-blossom.png',  lyricEn: 'a quiet melody for a quiet night',                lyricZh: '安静夜晚的安静旋律' },
+
+  { name: 'Fireplace', artist: '环境音',   bg: '../scenes/autumn-leaves.png',   album: '../scenes/autumn-leaves.png',   lyricEn: 'warmth that glows without a word',                lyricZh: '无言的温暖在燃烧' }
+
+];
+
+
+
+// === 场景分类 ===
+
+const SCENE_CATEGORIES = [
+
+  { name: '轻音乐', icon: '', tracks: [0, 1, 2, 3, 4, 5] },
+
+  { name: '专注',   icon: '', tracks: [0, 3, 4] },
+
+  { name: '睡眠',   icon: '', tracks: [0, 1, 5] }
+
+];
+
+let currentCategory = 0;
+
+
+
+
+// ??? ???? ???
+const THEMES = {
+  light: {
+    primary: '#c4b5fd',
+    primaryAlpha: 'rgba(196,181,253,0.18)',
+    primaryShadow: 'rgba(196,181,253,0.45)',
+    primaryGlow: 'rgba(196,181,253,0.2)',
+    bg: '#1a1a2e'
+  },
+  focus: {
+    primary: '#f0c38d',
+    primaryAlpha: 'rgba(240,195,141,0.18)',
+    primaryShadow: 'rgba(240,195,141,0.45)',
+    primaryGlow: 'rgba(240,195,141,0.2)',
+    bg: '#1e1a14'
+  },
+  sleep: {
+    primary: '#8bb4d9',
+    primaryAlpha: 'rgba(139,180,217,0.18)',
+    primaryShadow: 'rgba(139,180,217,0.45)',
+    primaryGlow: 'rgba(139,180,217,0.2)',
+    bg: '#0f1520'
+  }
+};
+const CATEGORY_THEMES = ['light', 'focus', 'sleep'];
+
+function applyTheme(themeName) {
+  // ?????? class
+  document.body.classList.remove("focus", "sleep");
+
+  // ?????? class??????? class???????
+  if (themeName === "focus") {
+    document.body.classList.add("focus");
+  } else if (themeName === "sleep") {
+    document.body.classList.add("sleep");
+  }
+
+  // SVG ????????????? JS ??
+  const t = THEMES[themeName];
+  const iconPlay = document.getElementById("iconPlay");
+  const iconPause = document.getElementById("iconPause");
+  if (iconPlay) iconPlay.setAttribute("fill", t.bg);
+  if (iconPause) iconPause.setAttribute("fill", t.bg);
+
+  // ????????
+  updateRepeatButton();
+
+  // ???????????????????
+  if (playlistVisible) renderPlaylist();
+}
+
+function switchCategory(catIdx) {
+
+  currentCategory = catIdx;
+
+  selectedScene = SCENE_CATEGORIES[catIdx].tracks[0];
+
+  currentTime = 0;
+
+  stopPlayback();
+
+  cdEl.classList.remove('out');
+
+  updateSceneInfo();
+
+  renderSceneChips();
+
+  renderSceneTabs();
+
+  renderPlaylist();
+
+  applyTheme(CATEGORY_THEMES[catIdx]);
+}
+
+
+
+function getActiveTracks() {
+
+  return SCENE_CATEGORIES[currentCategory].tracks;
+
+}
+
+
+
+let TOTAL_TIME = 225; // 3:45
+
+
+
+let selectedScene = 0;
+
+let isPlaying = false;
+
+let currentTime = 0;
+
+let loopMode = 0;
+
+let cdSpinTimer = null;
+
+let progressInterval = null;
+
+let playlistVisible = false;
+
+
+
+// ═══ DOM ═══
+
+const sceneChipsEl = document.getElementById('sceneChips');
+
+const cdEl = document.getElementById('cdEl');
+
+const cdDisc = document.getElementById('cdDisc');
+
+const songTitleEl = document.getElementById('songTitle');
+
+const songArtistEl = document.getElementById('songArtist');
+
+const lyricEnEl = document.getElementById('lyricEn');
+
+const lyricZhEl = document.getElementById('lyricZh');
+
+const progressFill = document.getElementById('progressFill');
+
+const progressThumb = document.getElementById('progressThumb');
+
+const currentTimeEl = document.getElementById('currentTime');
+
+const totalTimeEl = document.getElementById('totalTime');
+
+const btnPlay = document.getElementById('btnPlay');
+
+const iconPlay = document.getElementById('iconPlay');
+
+const iconPause = document.getElementById('iconPause');
+
+const progressBar = document.getElementById('progressBar');
+
+
+
+// ═══ 初始化场景标签 ═══
+
+function renderSceneChips() {
+
+  sceneChipsEl.innerHTML = '';
+
+  const tracks = getActiveTracks();
+
+  tracks.forEach((ti) => {
+
+    const s = SCENES[ti]; const i = ti;
+
+    const btn = document.createElement('button');
+
+    btn.className = 'scene-chip' + (ti === selectedScene ? ' active' : '');
+
+    btn.textContent = s.name;
+
+    btn.onclick = () => selectScene(i);
+
+    sceneChipsEl.appendChild(btn);
+
+  });
+
+}
+
+
+
+function selectScene(idx) {
+
+  if (idx === selectedScene) return;
+
+  selectedScene = idx;
+
+  currentTime = 0;
+
+  stopPlayback();
+
+  cdEl.classList.remove('out');
+
+  cdDisc.classList.remove('spinning');
+
+  updateSceneInfo();
+
+  renderSceneChips();
+
+  // 通知原生切换场景
+
+  if (window.HarmonyBridge) {
+
+    window.HarmonyBridge.selectScene(idx);
+
+  }
+
+}
+
+
+
+function updateSceneInfo() {
+
+  const s = SCENES[selectedScene];
+
+  songTitleEl.textContent = s.name === 'Rain' ? 'Head In The Clouds' : s.name;
+
+  songArtistEl.textContent = s.artist;
+
+  lyricEnEl.textContent = s.lyricEn;
+
+  lyricZhEl.textContent = s.lyricZh;
+
+  document.getElementById('bgImg').src = s.bg;
+
+  document.getElementById('albumImg').src = s.album;
+
+  updateProgress();
+
+}
+
+
+
+// ═══ 播放控制 ═══
+
+function togglePlay() {
+
+  if (isPlaying) {
+
+    pausePlayback();
+
+  } else {
+
+    startPlayback();
+
+  }
+
+}
+
+
+
+function startPlayback() {
+
+  isPlaying = true;
+
+  // 更新按钮图标
+
+  iconPlay.style.display = 'none';
+
+  iconPause.style.display = 'block';
+
+  // CD 动画
+
+  cdEl.classList.add('out');
+
+  cdSpinTimer = setTimeout(() => { if (isPlaying) cdDisc.classList.add('spinning'); }, 600);
+
+  // 清除旧定时器，启动新的
+
+  clearProgressTimer();
+
+  progressInterval = setInterval(progressTick, 1000);
+
+  // 通知原生
+
+  if (window.HarmonyBridge) window.HarmonyBridge.play();
+
+}
+
+
+
+function pausePlayback() {
+
+  isPlaying = false;
+
+  // 更新按钮图标
+
+  iconPlay.style.display = 'block';
+
+  iconPause.style.display = 'none';
+
+  // 停止 CD 动画
+
+  clearTimeout(cdSpinTimer);
+
+  cdDisc.classList.remove('spinning');
+
+  setTimeout(() => { if (!isPlaying) cdEl.classList.remove('out'); }, 100);
+
+  // 停止进度推进（不重置 currentTime）
+
+  clearProgressTimer();
+
+  // 通知原生
+
+  if (window.HarmonyBridge) window.HarmonyBridge.pause();
+
+}
+
+
+
+function stopPlayback() {
+
+  isPlaying = false;
+
+  iconPlay.style.display = 'block';
+
+  iconPause.style.display = 'none';
+
+  clearTimeout(cdSpinTimer);
+
+  cdDisc.classList.remove('spinning');
+
+  cdEl.classList.remove('out');
+
+  clearProgressTimer();
+
+}
+
+
+
+function clearProgressTimer() {
+
+  if (progressInterval) {
+
+    clearInterval(progressInterval);
+
+    progressInterval = null;
+
+  }
+
+}
+
+
+
+function progressTick() {
+
+  currentTime++;
+
+  if (currentTime >= TOTAL_TIME) {
+
+    if (loopMode === 1 || loopMode === 2) {
+
+      currentTime = 0; // 循环：重头开始
+
+    } else {
+
+      currentTime = TOTAL_TIME;
+
+      stopPlayback(); // 不循环：停止
+
+      return;
+
+    }
+
+  }
+
+  updateProgress();
+
+}
+
+
+
+function prevTrack() {
+
+  const tracks = getActiveTracks();
+
+  const pos = tracks.indexOf(selectedScene);
+
+  const newPos = (pos - 1 + tracks.length) % tracks.length;
+
+  const idx = tracks[newPos];
+
+  const wasPlaying = isPlaying;
+
+  stopPlayback();
+
+  selectedScene = idx;
+
+  currentTime = 0;
+
+  updateSceneInfo();
+
+  renderSceneChips();
+
+  if (wasPlaying) startPlayback();
+
+  if (window.HarmonyBridge) window.HarmonyBridge.prevTrack();
+
+}
+
+
+
+function nextTrack() {
+
+  const tracks = getActiveTracks();
+
+  const pos = tracks.indexOf(selectedScene);
+
+  const newPos = (pos + 1) % tracks.length;
+
+  const idx = tracks[newPos];
+
+  const wasPlaying = isPlaying;
+
+  stopPlayback();
+
+  selectedScene = idx;
+
+  currentTime = 0;
+
+  updateSceneInfo();
+
+  renderSceneChips();
+
+  if (wasPlaying) startPlayback();
+
+  if (window.HarmonyBridge) window.HarmonyBridge.nextTrack();
+
+}
+
+
+
+function toggleRepeat() {
+  loopMode = (loopMode + 1) % 3;
+  updateRepeatButton();
+  if (window.HarmonyBridge) window.HarmonyBridge.setRepeat(loopMode);
+}
+function updateRepeatButton() {
+  const btn = document.getElementById("btnRepeat");
+  const svg = btn.querySelector("svg");
+
+  // ???? body class ?????
+  let primary, primaryAlpha;
+  if (document.body.classList.contains("focus")) {
+    primary = "#f0c38d";
+    primaryAlpha = "rgba(240,195,141,0.15)";
+  } else if (document.body.classList.contains("sleep")) {
+    primary = "#8bb4d9";
+    primaryAlpha = "rgba(139,180,217,0.15)";
+  } else {
+    primary = "#c4b5fd";
+    primaryAlpha = "rgba(196,181,253,0.15)";
+  }
+
+  if (loopMode === 0) {
+    btn.style.color = "rgba(255,255,255,0.4)";
+    btn.style.background = "none";
+    btn.style.borderRadius = "0";
+    btn.title = "???";
+    if (svg) svg.style.opacity = "0.35";
+  } else if (loopMode === 1) {
+    btn.style.color = primary;
+    btn.style.background = primaryAlpha;
+    btn.style.borderRadius = "50%";
+    btn.title = "????";
+    if (svg) svg.style.opacity = "1";
+  } else {
+    btn.style.color = primary;
+    btn.style.background = primaryAlpha;
+    btn.style.borderRadius = "50%";
+    btn.title = "????";
+    if (svg) { svg.style.opacity = "1"; }
+  }
+}
+
+
+
+function showPlaylist() {
+
+  playlistVisible = !playlistVisible;
+
+  const overlay = document.getElementById('playlistOverlay');
+
+  if (playlistVisible) {
+
+    overlay.style.display = 'flex';
+
+    setTimeout(() => { overlay.style.opacity = '1'; }, 10);
+
+  } else {
+
+    overlay.style.opacity = '0';
+
+    setTimeout(() => { overlay.style.display = 'none'; }, 300);
+
+  }
+
+  if (window.HarmonyBridge) window.HarmonyBridge.showPlaylist();
+
+}
+
+
+
+function selectFromPlaylist(trackIdx) {
+  showPlaylist();
+  const tracks = getActiveTracks();
+  const realIdx = tracks[trackIdx];
+  selectScene(realIdx);
+  startPlayback();
+}
+
+
+
+function renderSceneTabs() {
+
+  const el = document.getElementById('sceneTabs');
+
+  el.innerHTML = '';
+
+  SCENE_CATEGORIES.forEach((cat, i) => {
+
+    const tab = document.createElement('button');
+
+    tab.className = 'scene-tab' + (i === currentCategory ? ' active' : '');
+
+    tab.textContent = cat.icon + ' ' + cat.name;
+
+    tab.onclick = () => { if (i !== currentCategory) switchCategory(i); };
+
+    el.appendChild(tab);
+
+  });
+
+}
+
+
+
+function renderPlaylist() {
+
+  const el = document.getElementById('playlistItems');
+
+  el.innerHTML = '';
+
+  const tracks = getActiveTracks();
+
+  // ???? body class ?????
+  let primary;
+  if (document.body.classList.contains("focus")) {
+    primary = "#f0c38d";
+  } else if (document.body.classList.contains("sleep")) {
+    primary = "#8bb4d9";
+  } else {
+    primary = "#c4b5fd";
+  }
+
+  tracks.forEach((ti, displayIdx) => {
+
+    const s = SCENES[ti];
+
+    const isActive = ti === selectedScene;
+
+    const item = document.createElement('div');
+
+    item.style.cssText = 'display:flex; align-items:center; padding:12px 0; border-bottom:1px solid rgba(255,255,255,0.06); cursor:pointer;';
+
+    item.innerHTML = `
+
+      <span style="color:${isActive ? primary : 'rgba(255,255,255,0.8)'}; font-size:14px; font-weight:${isActive ? '600' : '400'}; flex:1;">${s.name}</span>
+
+      <span style="color:rgba(255,255,255,0.4); font-size:12px;">${s.artist}</span>
+
+    `;
+
+    item.onclick = () => selectFromPlaylist(displayIdx);
+
+    el.appendChild(item);
+
+  });
+
+}
+
+
+
+// ═══ 进度条 ═══
+
+function updateProgress() {
+
+  const pct = (currentTime / TOTAL_TIME) * 100;
+
+  progressFill.style.width = pct + '%';
+
+  progressThumb.style.left = 'calc(' + pct + '% - 6px)';
+
+  currentTimeEl.textContent = formatTime(currentTime);
+
+  totalTimeEl.textContent = formatTime(TOTAL_TIME);
+
+}
+
+
+
+function formatTime(s) {
+
+  const m = Math.floor(s / 60);
+
+  const sec = s % 60;
+
+  return m + ':' + String(sec).padStart(2, '0');
+
+}
+
+
+
+// 点击进度条跳转
+
+progressBar.addEventListener('click', (e) => {
+
+  const rect = progressBar.getBoundingClientRect();
+
+  const pct = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+
+  currentTime = Math.round(pct * TOTAL_TIME);
+
+  updateProgress();
+
+  if (window.HarmonyBridge) {
+
+    window.HarmonyBridge.seekTo(currentTime);
+
+  }
+
+});
+
+
+
+// ═══ 原生回调接口 ═══
+
+// 原生调用：更新播放进度
+
+window.updateFromNative = function(state, time, duration) {
+
+  if (state === 'playing' && !isPlaying) {
+
+    startPlayback();
+
+  } else if (state === 'paused' && isPlaying) {
+
+    pausePlayback();
+
+  } else if (state === 'duration') {
+
+    if (typeof duration === 'number' && duration > 0) TOTAL_TIME = duration;
+
+  }
+
+  if (typeof time === 'number') currentTime = time;
+
+  if (typeof duration === 'number' && duration > 0) totalTimeEl.textContent = formatTime(duration);
+
+  updateProgress();
+
+};
+
+
+
+// ═══ 初始化 ═══
+
+renderSceneTabs();
+renderSceneChips();
+
+updateSceneInfo();
+
+renderPlaylist();
+applyTheme('light');
+
+</script>
+
+</body>
+
+</html>
+

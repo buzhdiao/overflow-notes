@@ -1,0 +1,28 @@
+# Build
+build/
+.gradle/
+*.hap
+*.app
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Node
+node_modules/
+oh_modules/
+
+# HarmonyOS
+local.properties
+oh-package-lock.json5
+.hvigor/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Sensitive
+*.p12
+*.cer
+*.p7b

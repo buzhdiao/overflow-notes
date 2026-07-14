@@ -1,0 +1,12 @@
+{
+  "src": [
+    "pages/SplashPage",
+    "pages/Index",
+    "pages/CreationCenterPage",
+    "pages/NoteEditorPage",
+    "pages/CardPreviewPage",
+    "pages/CardStudioPage",
+    "pages/CardOnboardingPage",
+    "pages/GalleryTestPage"
+  ]
+}

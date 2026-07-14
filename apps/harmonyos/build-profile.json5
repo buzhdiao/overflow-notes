@@ -1,0 +1,56 @@
+{
+  "app": {
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "storeFile": "D:/desk-top/项目/profile/overflow_notes_new.p12",
+          "storePassword": "0000001CC3B2795FF68B6EC40E64D8268A46D9A618A763A1F4C3ADD6D46A6536A46E4E07B750BDF1D632C55D",
+          "keyAlias": "overflow_notes",
+          "keyPassword": "0000001C5025683246EE5B78A2B81A0B2B316DC3D76611007B2B2862F478BA549E8CC35D6F077F45366E6A01",
+          "signAlg": "SHA256withECDSA",
+          "profile": "D:/desk-top/项目/profile/NEW/overflow_notes_profile_releaseRelease.p7b",
+          "certpath": "D:/desk-top/项目/profile/NEW/overflow_notes_release.cer"
+        }
+      }
+    ],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "targetSdkVersion": "6.1.1(24)",
+        "compatibleSdkVersion": "6.0.2(22)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug",
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}
