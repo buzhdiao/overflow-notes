@@ -42,6 +42,10 @@
 ./tools/build-hap.sh
 ```
 
+[HarmonyOS Debug HAP](https://github.com/buzhdiao/overflow-notes/actions/workflows/harmony-hap.yml) 在推送、拉取请求和手动触发时使用 Linux 版 Command Line Tools 6.1.1.460 编译。工作流从[固定版本索引](https://github.com/hhtczengjing/ohos_command_line_tools/blob/3e7426d2b9dc3e66dc4c2165bd46ce43e8db95cf/versions/6.1.1.460.json)读取华为 CDN 地址，校验工具包 SHA-256 后解压。首次运行需下载约 2 GB，后续可复用缓存。使用命令行工具时也可将环境变量 `HARMONY_TOOLS` 指向解压后的 `command-line-tools` 绝对路径。
+
+打开成功的构建记录，在 Artifacts 中下载 `harmony-debug-unsigned-<提交号>`，解压后得到 `entry-default-unsigned.hap`。产物保留 30 天，安装到真机前需要签名。
+
 使用 Node.js 22.13 以上版本可独立运行本地回归。
 
 ```bash

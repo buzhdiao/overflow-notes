@@ -2,6 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../apps/harmonyos"
 
+if [[ -n "${HARMONY_TOOLS:-}" ]]; then
+  export DEVECO_SDK_HOME="$HARMONY_TOOLS/sdk"
+  export PATH="$HARMONY_TOOLS/bin:$PATH"
+fi
+
 builder="${HVIGORW:-hvigorw}"
 if [[ -z "${HVIGORW:-}" && -x ./hvigorw ]]; then builder=./hvigorw; fi
 missing=0

@@ -129,7 +129,7 @@ Object.assign(global, require('fflate'), {
       WRITE_ONLY: fs.constants.O_WRONLY,
       READ_ONLY: fs.constants.O_RDONLY,
       CREATE: fs.constants.O_CREAT,
-      EXCL: fs.constants.O_EXCL,
+      NOFOLLOW: fs.constants.O_NOFOLLOW,
     },
     fsync: fs.fsyncSync,
     truncate: fs.ftruncateSync,

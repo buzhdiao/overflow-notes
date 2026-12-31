@@ -26,7 +26,7 @@ export struct DiarySection {
   onPhoto: (name: string) => void = () => {}
   dictate: (index: number) => void = () => {}
   cancelSpeech: () => void = () => {}
-  onFocus: (focused: boolean) => void = () => {}
+  onEditorFocus: (focused: boolean) => void = () => {}
   change: (index: number, text: string) => void = () => {}
 
   build() {
@@ -88,14 +88,14 @@ export struct DiarySection {
     }
     TextArea({ text: this.text, placeholder: this.hint })
       .width('100%').constraintSize({ minHeight: '88vp', maxHeight: '440vp' })
-      .onFocus(() => { this.onFocus(true) }).onBlur(() => { this.onFocus(false) })
+      .onFocus(() => { this.onEditorFocus(true) }).onBlur(() => { this.onEditorFocus(false) })
       .padding(0).backgroundColor(Color.Transparent)
       .fontSize(this.format.size).fontColor(this.colors.ink).placeholderColor(this.colors.muted)
       .lineHeight(Math.round(this.format.size * this.format.spacing) + 'fp')
       .fontWeight(this.format.bold ? FontWeight.Bold : FontWeight.Normal)
       .onChange((value: string) => { this.change(index, value) })
     if (index < JOURNAL_INDEX) {
-      Checklist({ onFocus: this.onFocus, day: this.day, index: index, plan: this.plan, improve: this.improve,
+      Checklist({ onEditorFocus: this.onEditorFocus, day: this.day, index: index, plan: this.plan, improve: this.improve,
         change: (field: number, text: string) => { this.change(field, text) } })
     }
     if (this.photos.length > 0) {

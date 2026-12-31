@@ -49,7 +49,7 @@ export class ArchiveOutput {
 export async function saveArchive(path: string, create: boolean,
   write: (output: ArchiveOutput) => Promise<void>): Promise<void> {
   // 选择器已创建空文件。即使用户选择了旧备份，也不能以 TRUNC 打开。
-  const mode = create ? fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.EXCL :
+  const mode = create ? fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.NOFOLLOW :
     fileIo.OpenMode.WRITE_ONLY
   const file = await fileIo.open(path, mode)
   let output: ArchiveOutput

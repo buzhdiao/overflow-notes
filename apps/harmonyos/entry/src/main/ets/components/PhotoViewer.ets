@@ -31,6 +31,7 @@ export struct PhotoViewer {
         Button('移除').visibility(this.readOnly ? Visibility.Hidden : Visibility.Visible).backgroundColor('#95302C').onClick(() => {
           AlertDialog.show({
             title: '从这篇日记移除图片？',
+            message: '移除后可在日记历史版本中查看之前的图片。',
             primaryButton: { value: '取消', action: () => {} },
             secondaryButton: { value: '移除', action: () => { this.onRemove(this.names[this.current]) } }
           })

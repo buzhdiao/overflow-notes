@@ -21,7 +21,7 @@ export struct BackupPanel {
   @State password: string = ''
   @State confirmation: string = ''
   @State progress: string = ''
-  @State enabled: boolean = false
+  @State autoBackupEnabled: boolean = false
   @State files: string[] = []
   @State selected: string = ''
   @State autoInfo: string = ''
@@ -44,11 +44,11 @@ export struct BackupPanel {
 
   private async reload(): Promise<void> {
     try {
-      this.enabled = await autoEnabled()
+      this.autoBackupEnabled = await autoEnabled()
       this.files = await localBackups(getContext(this))
       const state = await autoStatus()
       this.autoInfo = state.saved ? '最近备份 ' + new Date(state.saved).toLocaleString() : '暂无成功备份记录'
-      if (this.enabled) this.autoInfo += state.pending ? ' · 待备份' : ' · 已更新'
+      if (this.autoBackupEnabled) this.autoInfo += state.pending ? ' · 待备份' : ' · 已更新'
     } catch (_) {
       this.notify('无法读取本机备份设置')
     }
@@ -248,13 +248,13 @@ export struct BackupPanel {
           Divider()
           Row() {
             Text('本机自动备份').fontColor(this.colors.ink).layoutWeight(1)
-            Toggle({ type: ToggleType.Switch, isOn: this.enabled }).selectedColor(this.colors.accent)
+            Toggle({ type: ToggleType.Switch, isOn: this.autoBackupEnabled }).selectedColor(this.colors.accent)
               .onChange((value: boolean) => { this.run(value ? 'enable' : 'disable') })
           }
           Text(this.autoInfo).fontColor(this.colors.accent)
           Text('每天更新同一份备份，保留最近七份。关闭后仍可恢复。卸载或换机前，请单独创建加密备份。')
             .fontSize(15).fontColor(this.colors.muted)
-          if (this.enabled) {
+          if (this.autoBackupEnabled) {
             this.action('立即更新备份', () => { this.run('update') })
           }
           ForEach(this.files, (name: string) => {

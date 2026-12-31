@@ -11,7 +11,7 @@ export struct DiaryMeta {
   @Prop words: number
   @State editing: boolean = false
   @State input: string = ''
-  onFocus: (value: boolean) => void = () => {}
+  onEditorFocus: (value: boolean) => void = () => {}
   onMood: (value: string) => void = () => {}
   onTags: (tags: string[]) => void = () => {}
   onFavorite: () => void = () => {}
@@ -42,7 +42,7 @@ export struct DiaryMeta {
           })
         }
         TextInput({ text: this.input, placeholder: '工作，生活，学习（逗号分隔）' })
-          .onFocus(() => { this.onFocus(true) }).onBlur(() => { this.onFocus(false) })
+          .onFocus(() => { this.onEditorFocus(true) }).onBlur(() => { this.onEditorFocus(false) })
           .onChange((value: string) => {
             this.input = value
             const tags = new Set<string>()

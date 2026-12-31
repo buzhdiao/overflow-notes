@@ -474,7 +474,7 @@ struct DiaryPage {
           this.collapsed = this.collapsed.includes(index) ?
             this.collapsed.filter((i: number) => i !== index) : this.collapsed.concat(index)
         },
-        onFocus: (focused: boolean) => { this.focused = focused },
+        onEditorFocus: (focused: boolean) => { this.focused = focused },
         addPhotos: (i: number) => { this.addPhotos(i) },
         onPhoto: (name: string) => { this.expanded = name },
         dictate: (i: number) => { this.dictate(i) },
@@ -594,7 +594,7 @@ struct DiaryPage {
               } })
             TaskProgress({ plan: this.entry.fields[0] })
             ForEach([this.entry.day], (day: string) => {
-              DiaryMeta({ onFocus: (value: boolean) => { this.focused = value }, mood: this.entry.mood, tags: this.entry.tags, favorite: this.entry.favorite,
+              DiaryMeta({ onEditorFocus: (value: boolean) => { this.focused = value }, mood: this.entry.mood, tags: this.entry.tags, favorite: this.entry.favorite,
                 words: diaryWords(this.entry.fields),
                 onMood: (mood: string) => { this.entry.mood = mood; this.scheduleSave() },
                 onTags: (tags: string[]) => { this.entry.tags = tags; this.scheduleSave() },

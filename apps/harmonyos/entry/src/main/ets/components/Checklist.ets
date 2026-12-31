@@ -41,7 +41,7 @@ export struct Checklist {
   @Prop improve: string
   day: string = ''
   parentDay: string = ''
-  onFocus: (active: boolean) => void = () => {}
+  onEditorFocus: (active: boolean) => void = () => {}
   kind: string = 'day'
   index: number = 0
   change: (index: number, text: string) => void = () => {}
@@ -65,7 +65,7 @@ export struct Checklist {
   focus(value: boolean): void {
     if (this.focused === value) return
     this.focused = value
-    this.onFocus(value)
+    this.onEditorFocus(value)
   }
 
   aboutToDisappear(): void {
@@ -128,7 +128,7 @@ export struct Checklist {
     })
   }
 
-  key(item: PlanItem): string {
+  taskKey(item: PlanItem): string {
     return item.line + ':' + item.raw
   }
 
@@ -169,7 +169,7 @@ export struct Checklist {
             .enabled(appendTask(this.plan, item.text) !== this.plan)
             .onClick(() => { this.change(0, appendTask(this.plan, item.text, item.count)) })
         }.width('100%')
-      }, (item: PlanItem) => this.key(item))
+      }, (item: PlanItem) => this.taskKey(item))
     }
   }
 
@@ -181,7 +181,7 @@ export struct Checklist {
           .onClick(() => { this.defer(item) })
       }
       Button('放弃').fontSize(13).fontColor(this.colors.muted).backgroundColor(this.colors.soft)
-        .onClick(() => { this.dropping = this.key(item); this.reason = '' })
+        .onClick(() => { this.dropping = this.taskKey(item); this.reason = '' })
     } else if (!item.done) {
       Button('恢复待办').fontSize(13).fontColor(this.colors.accent).backgroundColor(this.colors.soft)
         .onClick(() => { this.change(0, changeTask(this.plan, item, ' ')) })
@@ -216,7 +216,7 @@ export struct Checklist {
         }
       }
     }
-    if (this.dropping === this.key(item)) {
+    if (this.dropping === this.taskKey(item)) {
       Row({ space: 4 }) {
         TextInput({ text: this.reason, placeholder: '请输入放弃原因' }).layoutWeight(1)
           .onFocus(() => { this.focus(true) }).onBlur(() => { this.focus(false) })
@@ -246,7 +246,7 @@ export struct Checklist {
         }
         ForEach(tasks(this.plan).filter((item: PlanItem) => this.index < 2 || (this.index === 3 ? !item.done : item.state === ' ')), (item: PlanItem) => {
           this.row(item)
-        }, (item: PlanItem) => this.key(item))
+        }, (item: PlanItem) => this.taskKey(item))
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }

@@ -33,13 +33,7 @@ jobs:
       - name: Download Linux CLI from Huawei CDN
         if: steps.tools.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-          # Fixed public catalog revision. Only the download URL is read from it.
-          catalog=https://raw.githubusercontent.com/hhtczengjing/ohos_command_line_tools/3e7426d2b9dc3e66dc4c2165bd46ce43e8db95cf/versions/6.1.1.460.json
-          url=$(curl -fsSL --retry 3 "$catalog" | jq -er '.platforms["linux-x64"].downloadUrl')
-          [[ "$url" == https://contentcenter-vali-drcn.dbankcdn.cn/*/commandline-tools-linux-x64-6.1.1.460.zip\?* ]]
-          curl --fail --silent --show-error --location --proto '=https' --retry 3 --connect-timeout 30 -o harmony.zip "$url"
+        run: bash "$GITHUB_WORKSPACE/tools/download-harmony-cli.sh"
       - name: Verify and extract SDK and build tools
         working-directory: ${{ runner.temp }}
         run: |
@@ -53,7 +47,13 @@ jobs:
       - name: Compile ArkTS and package unsigned HAP
         env:
           HARMONY_TOOLS: ${{ runner.temp }}/command-line-tools
-        run: bash scripts/build-hap.sh
+        run: |
+          bash tools/build-hap.sh --no-daemon
+          hap=apps/harmonyos/entry/build/default/outputs/default/entry-default-unsigned.hap
+          test -s "$hap"
+          unzip -tq "$hap"
+          unzip -Z1 "$hap" | grep -Fx 'ets/modules.abc'
+          sha256sum "$hap"
       - uses: actions/upload-artifact@v7
         with:
           name: harmony-debug-unsigned-${{ github.sha }}
