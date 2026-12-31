@@ -1,20 +1,28 @@
-﻿{
+{
   "string": [
     {
       "name": "module_desc",
-      "value": "溢出笔记 - Markdown笔记转图文卡片"
+      "value": "每日计划与复盘"
     },
     {
       "name": "EntryAbility_desc",
-      "value": "溢出笔记主页面"
+      "value": "PDCA 日记"
     },
     {
       "name": "EntryAbility_label",
-      "value": "溢出笔记"
+      "value": "PDCA 日记"
     },
     {
-      "name": "permission_save_image",
-      "value": "用于保存图文卡片到相册"
+      "name": "weather_location",
+      "value": "在本机保存每日大致位置及天气，供日记补写使用"
+    },
+    {
+      "name": "diary_microphone",
+      "value": "将语音转为日记文字，不保存录音"
+    },
+    {
+      "name": "daily_location",
+      "value": "每天凌晨一点后尝试记录一次大致位置和天气，用于补写日记"
     }
   ]
 }

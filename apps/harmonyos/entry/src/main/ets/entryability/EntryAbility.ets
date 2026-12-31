@@ -1,11 +1,9 @@
 ﻿import { AbilityConstant, UIAbility, Want } from "@kit.AbilityKit"
 import { window } from "@kit.ArkUI"
-import { DatabaseHelper } from "../database/DatabaseHelper"
 import { ThemeManager } from "../common/ThemeManager"
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
-    DatabaseHelper.getInstance().initialize(this.context)
   }
 
   onDestroy(): void {
@@ -15,20 +13,20 @@ export default class EntryAbility extends UIAbility {
     // 初始化主题系统（注入AppStorage）
     await ThemeManager.init(this.context)
 
-    windowStage.loadContent("pages/SplashPage", (err) => {
+    windowStage.loadContent("pages/DiaryPage", (err) => {
       if (err.code) {
-        console.error("[OverflowNotes] Failed to load Index:", JSON.stringify(err))
+        console.error("[OverflowNotes] Failed to load diary:", JSON.stringify(err))
         return
       }
     })
 
     windowStage.getMainWindow().then((win: window.Window) => {
-      // 状态栏透明 + 浅色图标
+      // 状态栏透明 + 深色图标
       win.setWindowSystemBarProperties({
         statusBarColor: "#00000000",
         navigationBarColor: "#00000000",
-        statusBarContentColor: "#f0e6ff",
-        navigationBarContentColor: "#f0e6ff"
+        statusBarContentColor: "#203F36",
+        navigationBarContentColor: "#203F36"
       })
 
       const uiContext = win.getUIContext()
@@ -45,8 +43,8 @@ export default class EntryAbility extends UIAbility {
         familySrc: $rawfile("fonts/overflow-icons.ttf")
       })
 
-      // 全屏沉浸
-      win.setWindowLayoutFullScreen(true)
+      // 避开系统栏
+      win.setWindowLayoutFullScreen(false)
     })
   }
 
@@ -57,5 +55,6 @@ export default class EntryAbility extends UIAbility {
   }
 
   onBackground(): void {
+    this.context.eventHub.emit("diaryBackground")
   }
 }

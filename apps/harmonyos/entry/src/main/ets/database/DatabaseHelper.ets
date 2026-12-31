@@ -1,10 +1,7 @@
 ﻿import { relationalStore } from '@kit.ArkData'
 import { Note, CreateNoteParams, UpdateNoteParams } from '../model/NoteModel'
 
-const STORE_CONFIG: relationalStore.StoreConfig = {
-  name: 'OverflowNotes.db',
-  securityLevel: relationalStore.SecurityLevel.S1
-}
+import { openEncryptedStore } from './EncryptedStore'
 
 const SQL_CREATE_TABLE = `
   CREATE TABLE IF NOT EXISTS notes (
@@ -60,11 +57,17 @@ export class DatabaseHelper {
     if (this.initPromise) return this.initPromise
     this.initPromise = (async () => {
       try {
-        this.store = await relationalStore.getRdbStore(context, STORE_CONFIG)
-        await this.store.executeSql(SQL_CREATE_TABLE)
-        try { await this.store.executeSql(SQL_MIGRATE_ADD_TYPE) } catch (_) {}
-        try { await this.store.executeSql(SQL_MIGRATE_ADD_CARD_STYLE) } catch (_) {}
-        await this.store.executeSql(SQL_CREATE_STUDY_SESSIONS)
+        const store = await openEncryptedStore(context)
+        try {
+          await store.executeSql(SQL_CREATE_TABLE)
+          try { await store.executeSql(SQL_MIGRATE_ADD_TYPE) } catch (_) {}
+          try { await store.executeSql(SQL_MIGRATE_ADD_CARD_STYLE) } catch (_) {}
+          await store.executeSql(SQL_CREATE_STUDY_SESSIONS)
+          this.store = store
+        } catch (e) {
+          await store.close()
+          throw new Error(String(e))
+        }
         console.info('[OverflowNotes] database initialized')
       } catch (e) {
         console.error('[OverflowNotes] initialize error:', JSON.stringify(e))
