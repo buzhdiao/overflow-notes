@@ -1,5 +1,7 @@
 # PDCA 日记
 
+仓库包含 [HarmonyOS](apps/harmonyos) 和 [Android 原生版](apps/android/README.md)。两端可以通过加密备份或日记 ZIP 手动迁移。下文描述 HarmonyOS 版，安卓功能范围、安装和构建见独立说明。
+
 基于溢出笔记 Overflow Notes 改造的 HarmonyOS 日记应用。每天一篇，打开就能写。应用保留原包名 `com.weike.overflownotes` 和原数据库名，以便升级旧数据。
 
 ## 从今天开始

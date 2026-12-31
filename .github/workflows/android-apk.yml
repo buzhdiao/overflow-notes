@@ -1,0 +1,60 @@
+name: Android APK
+on:
+  push:
+    paths: ['apps/android/**', 'tests/**', 'apps/harmonyos/entry/src/main/ets/**', '.github/workflows/android-apk.yml']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - run: npm ci --prefix tests --ignore-scripts
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Load optional persistent debug signature
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [[ -n "$KEYSTORE" ]]; then
+            umask 077
+            mkdir -p ~/.android
+            printf '%s' "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          fi
+      - name: Test both archive directions and build Android packages
+        run: tests/android-interop.sh :app:assembleDebug :app:bundleRelease :app:lintDebug
+      - name: Verify APK
+        run: |
+          cp apps/android/app/build/outputs/apk/debug/app-debug.apk PDCA-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose PDCA-debug.apk
+          sha256sum PDCA-debug.apk > PDCA-debug.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PDCA-Android-debug
+          path: PDCA-debug.apk*
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PDCA-Android-unsigned-bundle
+          path: apps/android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+          retention-days: 14

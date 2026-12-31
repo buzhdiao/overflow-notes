@@ -1,0 +1,242 @@
+package dev.pdca.diary
+
+import android.app.Application
+import android.net.Uri
+import androidx.compose.runtime.*
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableSharedFlow
+import java.io.File
+import java.time.LocalDate
+import java.util.zip.ZipFile
+import org.json.JSONObject
+
+data class Snapshot(
+    val raw: Map<LocalDate, Day> = emptyMap(),
+    val days: Map<LocalDate, Day> = emptyMap(),
+    val weather: Map<String, JSONObject> = emptyMap(),
+    val settings: Map<String, String> = emptyMap(),
+    val books: List<JSONObject> = emptyList(),
+    val reviews: List<JSONObject> = emptyList(),
+    val files: List<File> = emptyList()
+)
+
+enum class Page { Diary, Browse, Review, Books, Settings, Archive, History, Album, Private }
+class DiaryModel(application: Application) : AndroidViewModel(application) {
+    val app = application as DiaryApp
+    var inputSection = -1
+    var request: Transfer? = null
+    var pending by mutableStateOf<(() -> Unit)?>(null)
+    var inputDay: LocalDate = LocalDate.now()
+    var data by mutableStateOf(Snapshot())
+    var page by mutableStateOf(Page.Diary)
+    var date by mutableStateOf(LocalDate.now())
+    var entry by mutableStateOf(Day(date))
+    var status by mutableStateOf("正在打开加密库…")
+    var ready by mutableStateOf(false)
+    var failed by mutableStateOf(false)
+    var locked by mutableStateOf(true)
+    var foreground by mutableStateOf(true)
+    var session by mutableIntStateOf(0)
+    var appLock by mutableStateOf<JSONObject?>(null)
+    val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    private var revision = 0
+    private var saved = 0
+    private var snapshotAt = 0L
+    private var backupJob: Job? = null
+    var busy by mutableStateOf(false)
+    val dirty get() = saved != revision || failed
+
+    init { start() }
+
+    fun say(text: String) { messages.tryEmit(text) }
+    fun start() {
+        viewModelScope.launch {
+            try {
+                val proof = withContext(app.disk) {
+                    app.store.initialize()
+                    app.store.get("lock", "app")
+                }
+                appLock = proof
+                locked = proof != null
+                reload()
+                ready = true
+                if (!locked) morning()
+            } catch (_: Exception) { status = "无法打开本地加密库，请检查存储空间后重试" }
+        }
+    }
+
+    suspend fun reload() {
+        val version = revision
+        val result = withContext(app.disk) {
+            with(app.store) {
+                val raw = allDays()
+                Snapshot(raw.associateBy { it.date }, resolveDays(raw),
+                    rows("weather").associateBy { it.getString("day") },
+                    listOf("font","dark","spacing","bold","auto","weather","remind","hints","idle").associateWith { setting(it) },
+                    rows("book"), rows("review"), localFiles(app))
+            }
+        }
+        data = result
+        if (version == revision && saved == revision) {
+            entry = result.days[date] ?: Day(date)
+            status = "已保存"
+        }
+    }
+
+    fun go(target: Page, day: LocalDate = date) {
+        if (busy || day > LocalDate.now()) return
+        if (dirty) { say("正在保存，请稍后重试"); return }
+        busy = true
+        val token = session
+        viewModelScope.launch {
+            try {
+                if (target == Page.Diary) withContext(app.disk) {
+                    if (app.store.get("day", day.toString()) == null) app.store.put("day", day.toString(), Day(day).obj())
+                }
+                reload()
+                if (token != session) return@launch
+                date = day
+                entry = data.days[day] ?: Day(day)
+                page = target
+                snapshotAt = 0
+            } catch (_: Exception) { say("打开失败，请稍后重试") }
+            finally { busy = false }
+        }
+    }
+
+    fun change(value: Day, checkpoint: Boolean = false) {
+        if (busy || locked || date != value.date) return
+        entry = value.copy(removed = false)
+        val version = ++revision
+        val old = data.raw[date]
+        val raw = if (entry.manual) entry else entry.copy(
+            fields = entry.fields.changed(0, old?.fields?.get(0).orEmpty()),
+            incoming = old?.incoming.orEmpty(), inherited = old?.inherited)
+        val now = System.currentTimeMillis()
+        val snap = checkpoint || now - snapshotAt >= 300000
+        if (snap) snapshotAt = now
+        status = "保存中"
+        app.scope.launch {
+            val success = runCatching { app.store.save(raw, snap) }.isSuccess
+            withContext(Dispatchers.Main) {
+                if (version == revision) {
+                    failed = !success
+                    if (success) {
+                        saved = version
+                        status = "已保存"
+                        queueBackup()
+                    } else {
+                        snapshotAt = 0
+                        status = "保存失败，点此重试"
+                    }
+                }
+            }
+        }
+    }
+
+    fun queueBackup() {
+        if (data.settings["auto"] != "1") return
+        backupJob?.cancel()
+        backupJob = app.scope.launch {
+            delay(15000)
+            runCatching { localBackup(app) }.onFailure { say("自动备份失败，请检查存储空间") }
+        }
+    }
+
+    fun runJob(done: () -> Unit = {}, work: Store.() -> Unit) {
+        if (busy || dirty) { say("请等待当前操作完成"); return }
+        busy = true
+        val token = session
+        viewModelScope.launch {
+            try {
+                withContext(app.disk) { app.store.work() }
+                reload()
+                busy = false
+                if (session == token) done()
+                queueBackup()
+            } catch (e: Exception) {
+                say(if (e is IllegalArgumentException || e is IllegalStateException) e.message?.take(80) ?: "操作失败"
+                    else "操作失败，请检查文件、密码及存储空间")
+            } finally { busy = false }
+        }
+    }
+
+    fun set(name: String, value: String) = runJob { set(name, value) }
+    fun hide() {
+        foreground = false
+        session++
+        if (page == Page.Private) page = Page.Diary
+        if (appLock != null) locked = true
+    }
+    fun morning() {
+        if (locked || !ready) return
+        viewModelScope.launch {
+            runCatching {
+                withContext(app.disk) { app.store.initialize() }
+                if (data.settings["weather"] == "1" && java.time.LocalTime.now().hour >= 1)
+                    captureWeather(app)
+            }
+            if (!dirty && !busy) runCatching { reload() }
+        }
+    }
+
+    fun weatherNow() = viewModelScope.launch {
+        runCatching { captureWeather(app); reload() }.onFailure { say("天气暂不可用，可手动填写") }
+    }
+
+    fun importPhoto(uri: Uri, section: Int, target: LocalDate) {
+        if (target != date || section !in sections.indices) return
+        val name = "${section}_${id()}"
+        runJob {
+            transaction {
+                app.contentResolver.openInputStream(uri)!!.buffered().use { stream ->
+                    val bytes = ByteArray(CHUNK)
+                    var part = 0
+                    while (true) {
+                        val n = stream.readNBytesCompat(bytes)
+                        if (n == 0) break
+                        require(part < 2730)
+                        write(name, part++, bytes.copyOf(n))
+                    }
+                    require(part > 0)
+                }
+                val row = raw(target)
+                save(row.copy(removed = false, photos = row.photos + name), true)
+            }
+        }
+    }
+
+    fun transfer(uri: Uri?, local: File?, action: String, password: String, prefix: String,
+                 skip: Boolean, fill: Boolean) = runJob {
+        val resolver = app.contentResolver
+        if (action == "zip" || action == "backup") {
+            val lib = library(prefix, action == "backup")
+            resolver.openFileDescriptor(requireNotNull(uri), "rw")!!.use { fd ->
+                require(fd.statSize == 0L) { "请选择新的空文件" }
+                val file = java.io.FileOutputStream(fd.fileDescriptor)
+                try {
+                    if (action == "zip") exportZip(lib, this, file) else backup(lib, this, file, password)
+                    file.fd.sync()
+                } catch (e: Exception) {
+                    runCatching { file.channel.truncate(0) }
+                    throw e
+                }
+            }
+            say("导出完成，共 ${lib.days.size} 天")
+        } else {
+            val report = transaction {
+                val lib = when {
+                    local != null -> local.inputStream().use { readBackup(it, this, setting("autoKey")) }
+                    action == "fromZip" -> resolver.openFileDescriptor(requireNotNull(uri), "r")!!.use {
+                        ZipFile("/proc/self/fd/${it.fd}").use { zip -> readZip(zip, this) }
+                    }
+                    else -> resolver.openInputStream(requireNotNull(uri))!!.use { readBackup(it, this, password) }
+                }
+                merge(lib, skip, fill)
+            }
+            say(report)
+        }
+    }
+}

@@ -182,7 +182,7 @@ const code = [
   .map(source)
   .join('\n')
 const methods =
-  'BackupStream,migrateDiary,DiaryStore,DiaryHistory,exportDiary,saveBackup,ArchiveSource,RestoreOptions,localSource,autoStatus,mergeFile,localBackups,setAutoEnabled,runAutoBackup,restoreLocal,photoBuffer,migratePhotos,dayKey'
+  'deriveKey,seal,unseal,BackupStream,migrateDiary,DiaryStore,DiaryHistory,exportDiary,saveBackup,ArchiveSource,RestoreOptions,localSource,autoStatus,mergeFile,localBackups,setAutoEnabled,runAutoBackup,restoreLocal,photoBuffer,migratePhotos,dayKey'
 const m = Function(
   'DatabaseHelper',
   stripTypeScriptTypes(code) + ';return {' + methods + '}',
@@ -331,6 +331,29 @@ VALUES ('2025-01-01',1735689600000,31.12,121.45,'上海','晴','系统',480,1735
   taskScans = 0
   console.log(await m.saveBackup(ctx, store, pw, noop))
   assert.equal(taskScans, 1)
+  if (process.env.PDCA_HARMONY_OUT) {
+    const dir = process.env.PDCA_HARMONY_OUT
+    fs.copyFileSync(zipped, dir + '/harmony.zip')
+    const salt = crypto.randomBytes(32)
+    const key = await m.deriveKey('迁移密码😀1234', salt)
+    sql.exec('SAVEPOINT bridge')
+    try {
+      sql.prepare("UPDATE notebooks SET salt=?, proof=? WHERE id='private'")
+        .run(salt.toString('base64'), await m.seal(key, 'private', 'notebook'))
+      sql.prepare("UPDATE notes SET content=? WHERE note_uuid='2'")
+        .run(await m.seal(key, 'private/2', JSON.stringify(['标题', '锁定笔记'])))
+      sql.prepare("UPDATE private_diary SET salt=?, encrypted=? WHERE stamp='key'")
+        .run(salt.toString('base64'), await m.seal(key, 'private-diary/key', 'PDCA private diary'))
+      sql.prepare("UPDATE private_diary SET encrypted=? WHERE stamp='2025-01-01'")
+        .run(await m.seal(key, 'private-diary/2025-01-01', '隐私日记'))
+      target = dir + '/harmony.pdca'
+      await m.saveBackup(ctx, store, pw, noop)
+    } finally {
+      target = backup
+      sql.exec('ROLLBACK TO bridge; RELEASE bridge')
+      key.clearMem()
+    }
+  }
   const bytes = fs.readFileSync(backup)
   assert(!bytes.includes(Buffer.from('testreview')))
   await assert.rejects(m.saveBackup(ctx, store, pw, noop), /Target exists/)
@@ -401,6 +424,35 @@ VALUES ('2025-01-01',1735689600000,31.12,121.45,'上海','晴','系统',480,1735
   await restore(target)
   assert.equal((await store.read('2025-02-01')).fields[4], longText)
   clear()
+  if (process.env.PDCA_ANDROID_IN) {
+    const dir = process.env.PDCA_ANDROID_IN
+    const original = unzipSync(fs.readFileSync(dir + '/harmony.zip'))
+    const photos = JSON.parse(strFromU8(original['diary/2025-01-01.json'])).entry.photos
+    for (const ext of ['zip', 'pdca']) {
+      await restore(dir + '/android.' + ext)
+      const entry = await store.read('2025-01-01')
+      assert.equal(entry.fields[4], 'A<&>😀')
+      assert(entry.scored && entry.score === 0)
+      assert.equal((await store.read('2025-01-02')).fields[0], '明天读书')
+      assert.equal((await store.observation(entry.day)).temperature, 12.5)
+      for (const [i, name] of entry.photos.entries())
+        assert.deepEqual(Buffer.from(await m.photoBuffer(name)), Buffer.from(original[photos[i]]))
+      if (ext === 'pdca') {
+        assert.equal(count('private_diary'), 2)
+        assert.equal(count('notes'), 2)
+        assert.equal(count('diary_reviews'), 1)
+        const salt = sql.prepare("SELECT salt FROM notebooks WHERE id='private'").get().salt
+        const key = await m.deriveKey('迁移密码😀1234', Buffer.from(salt, 'base64'))
+        const note = sql.prepare("SELECT content FROM notes WHERE note_uuid='2'").get()
+        const row = sql.prepare("SELECT encrypted FROM private_diary WHERE stamp='2025-01-01'").get()
+        assert.deepEqual(JSON.parse(await m.unseal(key, 'private/2', note.content)), ['标题', '安卓笔记'])
+        assert.equal(await m.unseal(key, 'private-diary/2025-01-01', row.encrypted), '安卓隐私')
+        key.clearMem()
+      }
+      clear()
+    }
+    console.log('Android ZIP and PDCA restored successfully')
+  }
   const traversal = fs.readFileSync(zipped)
   traversal.write('../bad.htm', 30)
   fs.writeFileSync(tmp + '/traversal.zip', traversal)
