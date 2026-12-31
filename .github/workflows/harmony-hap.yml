@@ -1,0 +1,62 @@
+name: HarmonyOS Debug HAP
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TOOLS_SHA256: 45c59fcb70bb75630f691397ef18386353e892127c86e8b6e8c719eb4734f863
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Restore HarmonyOS 6.1.1.460 CLI
+        id: tools
+        uses: actions/cache/restore@v5
+        with:
+          key: harmony-linux-x64-${{ env.TOOLS_SHA256 }}
+          path: ${{ runner.temp }}/harmony.zip
+      - name: Download Linux CLI from Huawei CDN
+        if: steps.tools.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          # Fixed public catalog revision. Only the download URL is read from it.
+          catalog=https://raw.githubusercontent.com/hhtczengjing/ohos_command_line_tools/3e7426d2b9dc3e66dc4c2165bd46ce43e8db95cf/versions/6.1.1.460.json
+          url=$(curl -fsSL --retry 3 "$catalog" | jq -er '.platforms["linux-x64"].downloadUrl')
+          [[ "$url" == https://contentcenter-vali-drcn.dbankcdn.cn/*/commandline-tools-linux-x64-6.1.1.460.zip\?* ]]
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --connect-timeout 30 -o harmony.zip "$url"
+      - name: Verify and extract SDK and build tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          echo "$TOOLS_SHA256  harmony.zip" | sha256sum --check
+          unzip -q harmony.zip
+      - uses: actions/cache/save@v5
+        if: steps.tools.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.tools.outputs.cache-primary-key }}
+          path: ${{ runner.temp }}/harmony.zip
+      - name: Compile ArkTS and package unsigned HAP
+        env:
+          HARMONY_TOOLS: ${{ runner.temp }}/command-line-tools
+        run: bash scripts/build-hap.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: harmony-debug-unsigned-${{ github.sha }}
+          path: apps/harmonyos/entry/build/default/outputs/default/entry-default-unsigned.hap
+          if-no-files-found: error
+          retention-days: 30
