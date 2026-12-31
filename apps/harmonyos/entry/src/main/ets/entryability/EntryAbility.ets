@@ -23,7 +23,7 @@ export default class EntryAbility extends UIAbility {
 
     windowStage.loadContent("pages/DiaryPage", (err) => {
       if (err.code) {
-        console.error("[OverflowNotes] Failed to load diary:", JSON.stringify(err))
+        console.error("Failed to load diary")
         return
       }
     })

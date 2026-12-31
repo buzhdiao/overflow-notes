@@ -22,11 +22,23 @@ export function previousDay(key: string): string {
   return dayKey(date)
 }
 
+export interface IncomingTask {
+  source: string
+  raw: string
+}
+
 export class Diary {
+  inherited?: string
+  incoming?: IncomingTask[]
   day: string
   fields: string[] = ['', '', '', '', '']
+  mood: string = ''
+  tags: string[] = []
+  favorite: boolean = false
+  removed: boolean = false
   scored: boolean = false
   score: number = 0
+  planSnapshot: string = ''
   manualPlan: boolean = false
   photos: string[] = []
   weather: string = ''
@@ -42,7 +54,7 @@ export class Diary {
   }
 
   hasContent(): boolean {
-    return this.scored || this.score !== 0 || this.photos.length > 0 || this.fields.some((value: string) => value.trim().length > 0)
+    return this.favorite || this.mood.length > 0 || this.tags.length > 0 || this.scored || this.score !== 0 || this.photos.length > 0 || this.fields.some((value: string) => value.trim().length > 0)
   }
 }
 
@@ -55,6 +67,10 @@ export function nextOne(now: Date): Date {
 export class DailyWeather {
   day: string
   captured: number
+  offsetMinutes: number
+  observed: number = 0
+  temperature: number | null = null
+  status: string = 'pending'
   latitude: number
   longitude: number
   place: string = ''
@@ -64,8 +80,25 @@ export class DailyWeather {
   constructor(time: Date, latitude: number, longitude: number) {
     this.day = dayKey(time)
     this.captured = time.getTime()
+    this.offsetMinutes = -time.getTimezoneOffset()
     this.latitude = Math.round(latitude * 100) / 100
     this.longitude = Math.round(longitude * 100) / 100
+  }
+
+  localClock(stamp: number = this.captured): string {
+    const local = new Date(stamp + this.offsetMinutes * 60000)
+    return String(local.getUTCHours()).padStart(2, '0') + ':' + String(local.getUTCMinutes()).padStart(2, '0')
+  }
+
+  zone(): string {
+    const offset = Math.abs(this.offsetMinutes)
+    return 'UTC' + (this.offsetMinutes < 0 ? '-' : '+') + String(Math.floor(offset / 60)).padStart(2, '0') +
+      ':' + String(offset % 60).padStart(2, '0')
+  }
+
+  description(): string {
+    if (this.temperature === null || /°C|℃/.test(this.summary)) return this.summary
+    return this.summary + ' ' + Math.round(this.temperature * 10) / 10 + '℃'
   }
 
   location(): string {

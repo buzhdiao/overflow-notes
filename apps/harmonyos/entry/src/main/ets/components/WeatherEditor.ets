@@ -1,7 +1,6 @@
 import { DiaryPalette } from '../model/DiaryPalette'
 import { DailyWeather, localDay } from '../model/Diary'
 import { DiaryStore } from '../database/DiaryStore'
-import { clockText } from '../common/DiaryWeather'
 
 const WEATHER_OPTIONS: string[] = ['晴', '多云', '阴', '小雨', '中雨', '大雨', '雷阵雨', '雪', '雨夹雪', '雾', '霾', '大风']
 
@@ -16,12 +15,16 @@ export struct WeatherEditor {
   @State choice: string = ''
   @State placeInput: string = ''
   @State timeInput: string = ''
+  @State temperature: string = ''
   @State error: string = ''
 
   aboutToAppear(): void {
     this.choice = this.observation?.source === '手动' ? this.observation.summary : ''
+    if (this.observation && this.observation.temperature !== null) {
+      this.temperature = String(Math.round(this.observation.temperature * 10) / 10)
+    }
     this.placeInput = this.observation?.location() || ''
-    this.timeInput = this.observation ? clockText(new Date(this.observation.captured)) : '01:00'
+    this.timeInput = this.observation ? this.observation.localClock() : '01:00'
     new DiaryStore().recentPlaces().then((places: string[]) => { this.places = places }).catch(() => { this.places = [] })
   }
 
@@ -31,12 +34,29 @@ export struct WeatherEditor {
       return
     }
     const date = localDay(this.day)
-    date.setHours(Number(this.timeInput.slice(0, 2)), Number(this.timeInput.slice(3)), 0, 0)
+    const hour = Number(this.timeInput.slice(0, 2))
+    const minute = Number(this.timeInput.slice(3))
+    if (!this.observation) date.setHours(hour, minute, 0, 0)
     const item = new DailyWeather(date, 0, 0)
+    if (this.temperature.trim()) {
+      if (!/^-?\d{1,3}(\.\d)?$/.test(this.temperature.trim()) || Math.abs(Number(this.temperature)) > 100) {
+        this.error = '请填写 -100 到 100 之间的摄氏度，可保留一位小数'
+        return
+      }
+      item.temperature = Number(this.temperature)
+    }
     item.summary = this.choice
     item.place = this.placeInput.trim()
     item.source = '手动'
-    if (item.day !== this.day || clockText(date) !== this.timeInput) {
+    item.status = 'manual'
+    if (this.observation) {
+      item.offsetMinutes = this.observation.offsetMinutes
+      // 已有记录使用采集时保存的偏移，避免当前设备的夏令时改变补写时间。
+      item.captured = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate(), hour, minute) -
+        item.offsetMinutes * 60000
+    }
+    item.observed = item.captured
+    if (item.day !== this.day || item.localClock() !== this.timeInput) {
       this.error = '该时间在本地时区不存在，请调整时间'
       return
     }
@@ -54,6 +74,8 @@ export struct WeatherEditor {
             .onClick(() => { this.choice = option })
         }, (option: string) => option)
       }
+      TextInput({ text: this.temperature, placeholder: '气温 ℃（选填）' })
+        .maxLength(6).onChange((value: string) => { this.temperature = value })
       TextInput({ text: this.placeInput, placeholder: '地点（选填）' })
         .maxLength(60).onChange((value: string) => { this.placeInput = value })
       Flex({ wrap: FlexWrap.Wrap }) {
@@ -63,7 +85,7 @@ export struct WeatherEditor {
         })
       }
       Row({ space: 10 }) {
-        Text('当地时间').fontColor(this.colors.ink)
+        Text(this.observation ? this.observation.zone() : '当地时间').fontColor(this.colors.ink)
         TextInput({ text: this.timeInput, placeholder: '01:00' }).layoutWeight(1)
           .maxLength(5).onChange((value: string) => { this.timeInput = value })
       }

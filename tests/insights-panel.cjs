@@ -13,14 +13,32 @@ const prefix = read('components/InsightsPanel')
   .replace(/@Component/g, '')
   .replace('struct InsightsPanel', 'class InsightsPanel')
   .replace(/@(State|StorageProp\([^)]*\)) /g, '')
-const source = read('model/Diary') + '\n' + read('model/Insights') + '\n' + prefix + '}\nreturn InsightsPanel'
+const checklist = read('components/Checklist')
+  .split('struct Checklist {')[1]
+  .split('  @Builder')[0]
+  .replace(/@(State|Prop|StorageProp\([^)]*\)) /g, '')
+const source = [
+  read('model/Diary'),
+  read('model/Tasks'),
+  read('model/Insights'),
+  prefix + '}',
+  'class Checklist {' + checklist + '}',
+  'return {InsightsPanel, Checklist}',
+].join('\n')
 const output = ts.transpileModule(source, {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 })
 assert.deepEqual(output.diagnostics, [])
 class Stub {}
-const Panel = new Function('InsightsStore', 'DiaryPalette', 'Scroller', output.outputText)(Stub, Stub, Stub)
+let backups = 0
+const { InsightsPanel: Panel, Checklist } = new Function(
+  'InsightsStore',
+  'DiaryPalette',
+  'Scroller',
+  'queueBackup',
+  output.outputText,
+)(Stub, Stub, Stub, () => backups++)
 ;(async () => {
   const panel = new Panel()
   let returned = false,
@@ -64,6 +82,52 @@ const Panel = new Function('InsightsStore', 'DiaryPalette', 'Scroller', output.o
   await panel.leave('')
   assert.equal(returned, true)
   assert.equal(writes[2][3], '待重试')
+  assert.equal(backups, 3)
+  panel.periods.start = '2024-02-26'
+  panel.edit(2, '锁定前')
+  panel.store.save = async () => {
+    throw Error('lock failure')
+  }
+  assert.equal(await panel.flush(), false)
+  const rebuilt = new Panel()
+  let calls = 0
+  rebuilt.store.summaries = async () => {
+    calls++
+    return []
+  }
+  await rebuilt.prepare('search', '2024-03-01', 'week')
+  assert.equal(calls, 0)
+  await rebuilt.prepare('stats', '2024-02-01', 'week')
+  await rebuilt.prepare('review', '2024-03-01', 'week')
+  assert.equal(calls, 1)
+  assert.equal(rebuilt.periods.fields[2], '锁定前')
+  rebuilt.store.save = async () => {}
+  assert.equal(await rebuilt.flush(), true)
+  assert.equal(backups, 4)
+  await rebuilt.prepare('stats', '2023-12-31', 'week')
+  assert.equal(calls, 2)
+  const list = new Checklist()
+  list.day = '2024-03-01'
+  list.active = true
+  list.plan = ''
+  list.change = (index, text) => {
+    list.plan = text
+  }
+  let release
+  list.store.draft = () =>
+    new Promise((resolve) => {
+      release = resolve
+    })
+  const reading = list.restore()
+  list.store.saveDraft = async () => true
+  await list.typeTask('刚输入')
+  release('旧草稿')
+  await reading
+  assert.equal(list.input, '刚输入')
+  list.submit()
+  assert.equal(list.plan, '- [ ] 刚输入')
+  assert.equal(list.input, '')
+  console.log('lock recovery, backup, annual cache and checklist input OK')
   console.log('edits during pending writes, failing save, back guard and retry OK')
 })().catch((error) => {
   console.error(error)

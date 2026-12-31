@@ -1,9 +1,8 @@
-import { DecodeUTF8, Inflate } from 'fflate'
-import { fileIo } from '@kit.CoreFileKit'
+import { DecodeUTF8 } from 'fflate'
+import { ArchiveZip, DiaryManifest } from './ArchiveZip'
 import { util } from '@kit.ArkTS'
 import { Diary, DIARY_SECTIONS, JOURNAL_INDEX } from '../model/Diary'
-import { DiaryMerge } from './DiaryMerge'
-import { readExact } from './BackupStream'
+import { DiaryMerge, StoredDay } from './DiaryMerge'
 
 function unescapeDiary(text: string): string {
   return text.replace(/&#8212;/g, '—').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&')
@@ -72,7 +71,7 @@ class DiaryReader {
       (index !== expected && !(index === JOURNAL_INDEX && !this.sections.length))) throw new Error('Invalid order')
     this.sections.push(index)
     this.entry.fields[index] = match[3] === '—' ? '' : unescapeDiary(match[3])
-    if (index === 0) this.entry.manualPlan = this.entry.fields[0].length > 0
+    if (index === 0) this.entry.manualPlan = !match[2] && this.entry.fields[0].length > 0
     this.buffer = this.buffer.slice(end + 4)
     return true
   }
@@ -139,60 +138,52 @@ class DiaryReader {
   }
 }
 
-function crcTable(): Uint32Array {
-  const table = new Uint32Array(256)
-  for (let i = 0; i < table.length; i++) {
-    let value = i
-    for (let j = 0; j < 8; j++) value = (value >>> 1) ^ ((value & 1) ? 0xEDB88320 : 0)
-    table[i] = value
+async function readStructured(zip: ArchiveZip, merge: DiaryMerge, progress: (message: string) => void): Promise<void> {
+  const manifest = JSON.parse(await zip.text('manifest.json')) as DiaryManifest
+  if (manifest.format !== 'pdca-diary' || manifest.version !== 2 || !Array.isArray(manifest.days) ||
+    !manifest.days.length) throw new Error('Unsupported diary manifest')
+  for (const day of manifest.days) {
+    if (typeof day !== 'string') throw new Error('Invalid day')
+    const record = JSON.parse(await zip.text('diary/' + day + '.json')) as StoredDay
+    const entry = record.entry
+    if (entry.day !== day) throw new Error('Mismatched day')
+    if (record.missing !== undefined) {
+      if (!Number.isSafeInteger(record.missing) || record.missing < 0) throw new Error('Invalid photo count')
+      merge.missing += record.missing
+    }
+    await merge.begin(entry)
+    const names = entry.photos
+    entry.photos = []
+    for (const path of names) {
+      if (typeof path !== 'string' || !path.startsWith('images/' + day + '-')) throw new Error('Invalid image path')
+      const name = path[18] + '_' + util.generateRandomUUID()
+      let part = 0
+      await zip.read(path, async (bytes: Uint8Array, final: boolean) => {
+        if (!bytes.length || bytes.length > 192 * 1024 || (!final && bytes.length !== 192 * 1024)) {
+          throw new Error('Invalid image block')
+        }
+        await merge.photoPart(name, part++, bytes)
+      })
+      entry.photos.push(name)
+    }
+    await merge.finish(entry, record.observation)
+    progress('已检查 ' + day)
   }
-  return table
+  // 阅读页只做完整性验证，不执行其中的 HTML。
+  await zip.read('index.html', async () => {})
 }
 
-function isIndex(data: Uint8Array): boolean {
-  return util.TextDecoder.create('utf-8').decodeToString(data) === 'index.html'
-}
-
-// 本应用只生成一个不带扩展字段、带数据描述符的 index.html。
-// 校验本地头、数据描述符和中央目录，永远不按压缩包里的路径写文件。
 export async function importZip(fd: number, merge: DiaryMerge, progress: (message: string) => void): Promise<void> {
-  const size = (await fileIo.stat(fd)).size
-  const compressed = size - 40 - 94
-  const head = await readExact(fd, 40)
-  const local = new DataView(head.buffer)
-  if (compressed <= 0 || local.getUint32(0, true) !== 0x04034B50 || local.getUint16(8, true) !== 8 ||
-    (local.getUint16(6, true) & 9) !== 8 || local.getUint32(26, true) !== 10 || !isIndex(head.slice(30))) {
-    throw new Error('Unsupported ZIP')
+  const zip = new ArchiveZip(fd)
+  if (await zip.open()) {
+    const reader = new DiaryReader(merge, progress)
+    const decode = new DecodeUTF8((text: string) => { reader.append(text) })
+    await zip.read('index.html', async (bytes: Uint8Array, final: boolean) => {
+      decode.push(bytes, final)
+      await reader.drain(final)
+    })
+  } else {
+    await readStructured(zip, merge, progress)
   }
-
-  const reader = new DiaryReader(merge, progress)
-  const decode = new DecodeUTF8((text: string) => { reader.append(text) })
-  const table = crcTable()
-  let expanded = 0
-  let crc = -1
-  const inflate = new Inflate((bytes: Uint8Array, final: boolean) => {
-    expanded += bytes.length
-    if (expanded > 0xFFFFFFFF || expanded > size * 200 + 1048576) throw new Error('Oversized ZIP')
-    for (let i = 0; i < bytes.length; i++) crc = (crc >>> 8) ^ table[(crc ^ bytes[i]) & 255]
-    decode.push(bytes, final)
-  })
-  let remaining = compressed
-  while (remaining > 0) {
-    const bytes = await readExact(fd, Math.min(8192, remaining))
-    remaining -= bytes.length
-    inflate.push(bytes, remaining === 0)
-    await reader.drain(remaining === 0)
-  }
-
-  const tail = await readExact(fd, 94)
-  const end = new DataView(tail.buffer)
-  const checksum = (~crc) >>> 0
-  if (end.getUint32(0, true) !== 0x08074B50 || end.getUint32(4, true) !== checksum ||
-    end.getUint32(8, true) !== compressed || end.getUint32(12, true) !== expanded ||
-    end.getUint32(16, true) !== 0x02014B50 || end.getUint32(24, true) !== local.getUint32(6, true) ||
-    end.getUint32(32, true) !== checksum || end.getUint32(36, true) !== compressed ||
-    end.getUint32(40, true) !== expanded || end.getUint32(44, true) !== 10 || end.getUint32(48, true) !== 0 ||
-    end.getUint32(58, true) !== 0 || !isIndex(tail.slice(62, 72)) || end.getUint32(72, true) !== 0x06054B50 ||
-    end.getUint32(76, true) !== 0 || end.getUint32(80, true) !== 0x00010001 || end.getUint32(84, true) !== 56 ||
-    end.getUint32(88, true) !== size - 78 || end.getUint16(92, true) !== 0) throw new Error('Invalid ZIP directory')
+  zip.finish()
 }

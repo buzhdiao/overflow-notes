@@ -1,7 +1,7 @@
+import { readBlock } from '../common/BlockIO'
 import { ArchiveOutput } from './ArchiveOutput'
 import { deriveKey, cryptRecord } from '../common/PasswordCrypto'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
-import { fileIo } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
 
 // PDCA01：版本、随机盐、按序认证的数据块。每次备份使用独立的派生密钥。
@@ -10,17 +10,7 @@ const LIMIT = 16 * 1024 * 1024
 
 export async function readExact(fd: number, length: number): Promise<Uint8Array> {
   if (length <= 0 || length > LIMIT + 16) throw new Error('Invalid block size')
-  const buffer = new ArrayBuffer(length)
-  const bytes = new Uint8Array(buffer)
-  let offset = 0
-  while (offset < length) {
-    const part = offset === 0 ? buffer : new ArrayBuffer(length - offset)
-    const count = await fileIo.read(fd, part)
-    if (count <= 0) throw new Error('Incomplete file')
-    if (offset > 0) bytes.set(new Uint8Array(part, 0, count), offset)
-    offset += count
-  }
-  return bytes
+  return readBlock(fd, length)
 }
 
 export class BackupStream {

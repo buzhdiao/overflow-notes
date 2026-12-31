@@ -55,12 +55,17 @@ export async function collectToday(store: DiaryStore, day: string,
       await weatherService.getWeather(request)
     const now = new Date()
     if (weather.current && dayKey(now) === day) {
-      item.summary = weather.current.condition.description + '  ' + Math.round(weather.current.temperature) + '°C'
-      item.source = '系统实况 ' + clockText(now)
-      await store.record(item)
+      item.summary = weather.current.condition.description
+      item.status = 'success'
+      item.observed = now.getTime()
+      item.temperature = weather.current.temperature
+      item.source = '系统实况 ' + item.localClock(item.observed)
+    } else {
+      item.status = 'failed'
     }
   } catch (_) {
-    // 后台缺少界面上下文时保留地点，等待当天前台重试。
+    item.status = 'failed'
   }
+  await store.record(item)
   return store.observation(day)
 }

@@ -1,0 +1,32 @@
+name: Diary regression
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        timezone: [Asia/Shanghai, America/New_York]
+    env:
+      TZ: ${{ matrix.timezone }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/package-lock.json
+      - run: npm ci --prefix tests --ignore-scripts
+      - run: npm test --prefix tests
+      - name: Large archive round trip
+        if: matrix.timezone == 'Asia/Shanghai'
+        run: ARCHIVE_STRESS=1 node --max-old-space-size=96 tests/archive.cjs

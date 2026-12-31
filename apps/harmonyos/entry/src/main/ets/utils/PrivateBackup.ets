@@ -57,7 +57,10 @@ export async function restorePrivate(stream: BackupStream, tx: relationalStore.T
       dayKey(localDay(item.stamp)) !== item.stamp || item.stamp <= previous ||
       typeof item.encrypted !== 'string' || !item.encrypted) throw new Error('Invalid protected entry')
     previous = item.stamp
-    if (!conflict) await tx.execute("INSERT OR IGNORE INTO private_diary VALUES (?, '', ?)", [item.stamp, item.encrypted])
+    if (!conflict) {
+      await tx.execute(`INSERT OR IGNORE INTO private_diary SELECT ?, '', ?
+        WHERE NOT EXISTS (SELECT 1 FROM private_removed WHERE stamp=?)`, [item.stamp, item.encrypted, item.stamp])
+    }
     text = await stream.readText()
   }
   return conflict

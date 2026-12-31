@@ -10,6 +10,19 @@ function scan(file) {
   if (seen.has(absolute)) return
   seen.add(absolute)
   const source = fs.readFileSync(absolute, 'utf8')
+  for (const [, names, modulePath] of source.matchAll(/import\s*\{([^}]+)\}\s*from ['"](\.[^'"]+)['"]/g)) {
+    const file = path.resolve(path.dirname(absolute), modulePath + '.ets')
+    const exported = fs.readFileSync(file, 'utf8')
+    for (const member of names
+      .split(',')
+      .map((name) => name.trim().split(' as ')[0])
+      .filter(Boolean)) {
+      const declaration = new RegExp(
+        'export (?:async )?(?:interface|struct|class|enum|function|const|type) ' + member + '\\b',
+      )
+      assert.ok(declaration.test(exported), file + ' missing ' + member)
+    }
+  }
   for (const [, name] of source.matchAll(/from ['"](\.[^'"]+)['"]/g)) {
     scan(path.resolve(path.dirname(absolute), name + '.ets'))
   }

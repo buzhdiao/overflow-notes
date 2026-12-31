@@ -1,3 +1,4 @@
+import { TaskStats, tasks, PlanItem } from './Tasks'
 import { dayKey, localDay, previousDay } from './Diary'
 
 export const PERIODS: string[] = ['week', 'month', 'year']
@@ -32,6 +33,9 @@ export class DaySummary {
   day: string
   score: number
   scored: boolean
+  words: number = 0
+  tasks: TaskStats = new TaskStats()
+  priorStreak: number = 0
   photos: boolean
   excerpt: string
   improve: string
@@ -58,6 +62,8 @@ export function scoreBand(score: number): number {
 }
 
 export class Summary {
+  words: number = 0
+  tasks: TaskStats = new TaskStats()
   days: number = 0
   rated: number = 0
   average: string = '—'
@@ -70,11 +76,19 @@ export class Summary {
   constructor(rows: DaySummary[], start: string, end: string, today: string) {
     const recorded = new Set<string>()
     let total = 0
+    let prior = 0
+    let boundary = ''
     for (const row of rows) {
       if (row.day > end) continue
       recorded.add(row.day)
+      if (row.priorStreak) {
+        prior = row.priorStreak
+        boundary = previousDay(row.day)
+      }
       if (row.day < start) continue
       this.days++
+      this.words += row.words
+      this.tasks.add(row.tasks)
       if (!row.scored) continue
       this.rated++
       this.high = Math.max(row.score, this.high)
@@ -88,6 +102,7 @@ export class Summary {
       this.streak++
       cursor = previousDay(cursor)
     }
+    if (cursor === boundary && this.streak) this.streak += prior
   }
 }
 
@@ -96,6 +111,7 @@ export class Review {
   start: string
   fields: string[] = ['', '', '', '']
   manual: boolean = false
+  previous: string = ''
 
   constructor(kind: string, day: string) {
     this.kind = kind
@@ -103,8 +119,37 @@ export class Review {
   }
 
   load(plan: string, manual: boolean, previous: string): void {
+    this.previous = previous
     this.manual = manual || plan.length > 0
     this.fields[0] = this.manual ? plan : (previous.trim() ? previous : '')
+  }
+
+  copy(): Review {
+    const item = new Review(this.kind, this.start)
+    item.manual = this.manual
+    item.previous = this.previous
+    item.fields = this.fields.slice()
+    return item
+  }
+
+  key(): string {
+    return this.kind + ':' + this.start
+  }
+
+  followUp(): string {
+    if (!this.previous.trim()) return '上期未填写改进'
+    const before = tasks(this.previous).filter((item: PlanItem) => item.state === ' ')
+    if (!before.length) return this.fields[0].includes(this.previous) ? '已沿用上期改进，请手动检查落实情况' : '请对照上期改进检查落实情况'
+    const current = tasks(this.fields[0])
+    let done = 0
+    let included = 0
+    for (const item of before) {
+      const match = current.find((row: PlanItem) => row.text === item.text)
+      if (!match) continue
+      included++
+      if (match.done) done++
+    }
+    return '上期改进 ' + before.length + ' 项，本期同名计划 ' + included + ' 项，已完成 ' + done + ' 项'
   }
 
   edit(index: number, value: string): void {
@@ -117,6 +162,9 @@ export class Review {
 }
 
 export class SearchFilter {
+  tag: string = ''
+  mood: string = ''
+  favorite: boolean = false
   term: string = ''
   section: number = -1
   start: string = ''

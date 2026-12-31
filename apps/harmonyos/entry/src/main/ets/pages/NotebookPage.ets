@@ -1,3 +1,4 @@
+import { AppLockPanel } from '../components/AppLockPanel'
 import { router } from '@kit.ArkUI'
 import { Notebook, NotebookStore, BookNote } from '../database/NotebookStore'
 import { MarkdownEditor } from '../components/MarkdownEditor'
@@ -9,6 +10,8 @@ import { DiaryPalette } from '../model/DiaryPalette'
 import { hasFingerprint } from '../common/NotebookFingerprint'
 import { PrivacyGuard } from '../common/PrivacyGuard'
 
+const NOTE_BATCH = 24
+
 interface NoteRoute {
   bookId: string
   noteId: string
@@ -18,6 +21,13 @@ interface NoteRoute {
 @Component
 struct NotebookPage {
   @StorageProp('diaryPalette') colors: DiaryPalette = new DiaryPalette()
+  @StorageProp('appUnlocked') @Watch('gateChanged') appUnlocked: boolean = false
+  @State idle: number = 5
+  @State more: boolean = false
+  @State moreTrash: boolean = false
+  @State loading: boolean = false
+  private idleTimer: number = -1
+  private openingRoute: boolean = true
   @State next: string = ''
   @State biometric: boolean = false
   @State versions: BookNote[] = []
@@ -44,10 +54,35 @@ struct NotebookPage {
   private theme: ThemeTokens = AppStorage.get<ThemeTokens>('themeTokens')!
 
   aboutToAppear(): void {
-    this.openRoute()
+    if (this.appUnlocked) this.openRoute()
+  }
+
+  gateChanged(): void {
+    if (!this.appUnlocked) this.onPageHide()
+    else if (this.openingRoute) this.openRoute()
+  }
+
+  touch(): void {
+    clearTimeout(this.idleTimer)
+    if (!this.guard || !this.idle || this.mode === 'shelf' || this.mode === 'unlock') return
+    this.idleTimer = setTimeout(() => { this.onPageHide() }, this.idle * 60000)
+  }
+
+  async setIdle(minutes: number): Promise<void> {
+    const token = this.session
+    try {
+      await this.store.setIdleMinutes(minutes)
+      if (token !== this.session) return
+      this.idle = minutes
+      this.touch()
+    } catch (_) {
+      if (token === this.session) this.message = '无法保存闲置锁定设置'
+    }
   }
 
   async openRoute(): Promise<void> {
+    if (!this.appUnlocked) return
+    this.openingRoute = false
     const route = router.getParams() as NoteRoute
     const token = this.session
     await this.reload()
@@ -77,6 +112,10 @@ struct NotebookPage {
 
   closeBook(): void {
     this.session++
+    clearTimeout(this.idleTimer)
+    this.more = false
+    this.moreTrash = false
+    this.loading = false
     this.store.lock()
     this.next = ''
     this.versions = []
@@ -148,6 +187,7 @@ struct NotebookPage {
   }
 
   onBackPress(): boolean {
+    if (!this.appUnlocked) return true
     this.back()
     return true
   }
@@ -205,10 +245,14 @@ struct NotebookPage {
     try {
       if ((this.book.salt || this.book.proof) && !this.guard) throw new Error('Privacy guard required')
       await this.store.unlock(this.book, this.password, fingerprint)
-      const list = await this.store.notes()
+      const minutes = this.book.salt ? await this.store.idleMinutes() : 0
+      const list = await this.store.notes(false, '', this.book.salt ? NOTE_BATCH : -1)
       if (token !== this.session) return
       this.notes = list
+      this.more = !!this.book.salt && list.length === NOTE_BATCH
+      this.idle = minutes
       this.mode = 'list'
+      this.touch()
     } catch (_) {
       this.store.lock()
       const seconds = await this.store.retry(this.book).catch(() => 0)
@@ -261,13 +305,39 @@ struct NotebookPage {
     }
   }
 
+  async loadMore(trash: boolean, searchAll: boolean = false): Promise<void> {
+    if (this.loading || !this.appUnlocked || !(trash ? this.moreTrash : this.more)) return
+    const token = this.session
+    const mode = this.mode
+    this.loading = true
+    try {
+      do {
+        const current = trash ? this.versions : this.notes
+        const items = await this.store.notes(trash, '', NOTE_BATCH, current.length)
+        if (token !== this.session || this.mode !== mode) return
+        if (trash) {
+          this.versions = current.concat(items)
+          this.moreTrash = items.length === NOTE_BATCH
+        } else {
+          this.notes = current.concat(items)
+          this.more = items.length === NOTE_BATCH
+        }
+      } while (searchAll && this.more && this.query.trim())
+    } catch (_) {
+      if (token === this.session) this.message = '加载失败，请重试'
+    } finally {
+      if (token === this.session) this.loading = false
+    }
+  }
+
   async browse(trash: boolean): Promise<void> {
     const token = this.session
     this.busy = true
     try {
-      const items = await this.store.notes(trash, trash ? '' : this.editing.id)
+      const items = await this.store.notes(trash, trash ? '' : this.editing.id, NOTE_BATCH)
       if (token !== this.session) return
       this.versions = items
+      this.moreTrash = trash && items.length === NOTE_BATCH
       this.mode = trash ? 'trash' : 'history'
       this.message = ''
     } catch (_) {
@@ -290,9 +360,10 @@ struct NotebookPage {
     this.busy = true
     try {
       await this.store.restore(note.id)
-      const list = await this.store.notes()
+      const list = await this.store.notes(false, '', this.book.salt ? NOTE_BATCH : -1)
       if (token !== this.session) return
       this.notes = list
+      this.more = !!this.book.salt && list.length === NOTE_BATCH
       this.query = ''
       this.versions = []
       this.mode = 'list'
@@ -374,7 +445,8 @@ struct NotebookPage {
         await this.reload()
       } else {
         const id = this.editing.id
-        await this.store.remove(id)
+        this.pendingSave = this.changed() ? this.store.save(this.draft(), true) : this.store.remove(id)
+        await this.pendingSave
         if (token !== this.session) return
         this.notes = this.notes.filter((note: BookNote) => note.id !== id)
         this.clearEditor()
@@ -383,6 +455,7 @@ struct NotebookPage {
     } catch (_) {
       this.message = deletingBook ? '请检查回收站，仍有笔记时无法删除' : '删除失败，请重试'
     } finally {
+      this.pendingSave = undefined
       this.deleting = false
       this.busy = false
     }
@@ -459,7 +532,7 @@ struct NotebookPage {
   noteList() {
     TextInput({ text: this.query, placeholder: '搜索当前笔记本' }).backgroundColor(this.colors.paper)
       .fontColor(this.colors.ink).placeholderColor(this.colors.muted)
-      .onChange((value: string) => { this.query = value })
+      .onChange((value: string) => { this.query = value; this.touch() })
     Row({ space: 8 }) {
       Button('写笔记').backgroundColor(this.colors.accent).fontColor(this.colors.onAccent).layoutWeight(1).onClick(() => { this.edit(new BookNote()) })
       Button('回收站').backgroundColor(this.colors.soft).fontColor(this.colors.accent).onClick(() => { this.browse(true) })
@@ -471,6 +544,14 @@ struct NotebookPage {
         Button(this.biometric ? '关闭指纹' : '启用指纹').backgroundColor(this.colors.soft).fontColor(this.colors.accent)
           .onClick(() => { this.toggleFingerprint() })
       }
+    }
+    if (this.book.salt) {
+      Row() {
+        Text('闲置锁定').fontColor(this.colors.muted).layoutWeight(1)
+        Select([{ value: '关闭' }, { value: '1 分钟' }, { value: '5 分钟' }, { value: '15 分钟' }, { value: '30 分钟' }])
+          .value(this.idle ? this.idle + ' 分钟' : '关闭')
+          .onSelect((index: number) => { this.setIdle([0, 1, 5, 15, 30][index]) })
+      }.width('100%')
     }
     if (this.notes.length === 0) {
       Text('还没有笔记').fontColor(this.colors.ink)
@@ -489,6 +570,13 @@ struct NotebookPage {
             .borderRadius(16).onClick(() => { this.edit(note) })
         }
       }, (note: BookNote) => note.id + '-' + note.updated)
+      if (this.more) {
+        ListItem() {
+          Button(this.loading ? '加载中…' : (this.query.trim() ? '搜索其余加密笔记' : '加载更多'))
+            .backgroundColor(this.colors.soft).fontColor(this.colors.accent).enabled(!this.loading)
+            .onClick(() => { this.loadMore(false, !!this.query.trim()) })
+        }
+      }
     }.layoutWeight(1).width('100%')
   }
 
@@ -512,6 +600,13 @@ struct NotebookPage {
             .borderRadius(16)
         }
       }, (note: BookNote, index: number) => note.id + '-' + index)
+      if (this.moreTrash) {
+        ListItem() {
+          Button(this.loading ? '加载中…' : '加载更多').enabled(!this.loading)
+            .backgroundColor(this.colors.soft).fontColor(this.colors.accent)
+            .onClick(() => { this.loadMore(true) })
+        }
+      }
     }.layoutWeight(1).width('100%')
   }
 
@@ -519,7 +614,7 @@ struct NotebookPage {
   editor() {
     TextInput({ text: this.title, placeholder: '笔记标题' }).backgroundColor(this.colors.paper)
       .fontColor(this.colors.ink).placeholderColor(this.colors.muted)
-      .onChange((value: string) => { this.title = value })
+      .onChange((value: string) => { this.title = value; this.touch() })
     Row({ space: 10 }) {
       Button(this.preview ? '编辑' : '预览').backgroundColor(this.colors.soft).fontColor(this.colors.accent)
         .onClick(() => { this.preview = !this.preview })
@@ -536,12 +631,23 @@ struct NotebookPage {
       if (this.preview) {
         MarkdownPreview({ tokens: parseMarkdown(this.content) })
       } else {
-        MarkdownEditor({ content: $content, onChange: (value: string) => { this.content = value } })
+        MarkdownEditor({ content: $content, onChange: (value: string) => { this.content = value; this.touch() } })
       }
     }.width('100%').layoutWeight(1).backgroundColor(this.theme.bg).borderRadius(16).clip(true)
   }
 
   build() {
+    Column() {
+      if (!this.appUnlocked) {
+        AppLockPanel()
+      } else {
+        this.openBookPage()
+      }
+    }.width('100%').height('100%').backgroundColor(this.colors.bg)
+  }
+
+  @Builder
+  openBookPage() {
     Column({ space: 14 }) {
       Row({ space: 10 }) {
         Button(this.mode === 'shelf' ? '日记' : (this.mode === 'list' && this.book.salt ? '锁定' : '返回'))
@@ -564,5 +670,6 @@ struct NotebookPage {
         this.editor()
       }
     }.width('100%').height('100%').padding(16).backgroundColor(this.colors.bg).enabled(!this.busy)
+      .onTouch(() => { this.touch() })
   }
 }

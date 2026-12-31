@@ -73,7 +73,12 @@ export class LockedDrafts {
   async put(item: string, cipher: string): Promise<void> {
     this.memory.set(item, cipher)
     await this.db.executeSql('INSERT OR REPLACE INTO locked_drafts VALUES (?,?,?)', [this.scope, item, cipher])
-    if (this.memory.get(item) === cipher) this.memory.delete(item)
+  }
+
+  async retryMemory(item: string, cipher: string): Promise<void> {
+    if (!this.memory.has(item)) return
+    if (this.memory.get(item) !== cipher) throw new Error('Newer draft')
+    await this.put(item, cipher)
   }
 
   async all(): Promise<Map<string, string>> {
@@ -88,8 +93,14 @@ export class LockedDrafts {
     return drafts
   }
 
-  async remove(tx: relationalStore.Transaction, item: string): Promise<void> {
-    await tx.execute('DELETE FROM locked_drafts WHERE scope=? AND item=?', [this.scope, item])
+  async remove(tx: relationalStore.Transaction, item: string, cipher: string): Promise<void> {
+    if (this.memory.has(item) && this.memory.get(item) !== cipher) throw new Error('Newer draft')
+    await tx.execute('DELETE FROM locked_drafts WHERE scope=? AND item=? AND cipher=?', [this.scope, item, cipher])
+  }
+
+  // 在 commit 成功后调用，绝不能清除事务等待期间产生的新版本。
+  committed(item: string, cipher: string): void {
+    if (this.memory.get(item) === cipher) this.memory.delete(item)
   }
 }
 

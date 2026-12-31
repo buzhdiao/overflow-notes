@@ -85,15 +85,24 @@ export struct InsightsSearch {
         TextInput({ text: this.filter.weather, placeholder: '天气' }).layoutWeight(1)
           .onChange((text: string) => { this.filter.weather = text })
       }
+      Row({ space: 8 }) {
+        TextInput({ text: this.filter.tag, placeholder: '完整标签' }).layoutWeight(1)
+          .onChange((text: string) => { this.filter.tag = text })
+        TextInput({ text: this.filter.mood, placeholder: '心情' }).layoutWeight(1)
+          .onChange((text: string) => { this.filter.mood = text })
+      }
       Row() {
-        Text('仅含图片').fontSize(14).fontColor(this.colors.ink)
+        Text('收藏').fontSize(14).fontColor(this.colors.ink)
+        Toggle({ type: ToggleType.Switch, isOn: this.filter.favorite }).selectedColor(this.colors.accent)
+          .onChange((value: boolean) => { this.filter.favorite = value })
+        Text('有图').fontSize(14).fontColor(this.colors.ink)
         Toggle({ type: ToggleType.Switch, isOn: this.filter.photos }).selectedColor(this.colors.accent)
           .onChange((value: boolean) => { this.filter.photos = value })
         Blank()
         Button('重置').fontColor(this.colors.ink).backgroundColor(this.colors.soft).fontSize(14)
           .onClick(() => { this.filter = new SearchFilter(); this.search(false) })
       }.width('100%')
-      Text('日期按日记日期或笔记修改日筛选，栏目、评分、地点、天气和图片只筛选日记。')
+      Text('日期按日记日期或笔记修改日筛选，其余条件只筛选日记。')
         .fontSize(12).fontColor(this.colors.muted)
       Button('应用筛选').width('100%').backgroundColor(this.colors.accent).fontColor(this.colors.onAccent)
         .onClick(() => { this.search(false) })

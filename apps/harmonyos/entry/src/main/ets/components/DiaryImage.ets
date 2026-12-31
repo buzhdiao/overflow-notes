@@ -1,5 +1,5 @@
 import { image } from '@kit.ImageKit'
-import { photoBuffer } from '../common/DiaryPhotos'
+import { loadPixels } from '../common/DiaryPixels'
 
 @Component
 export struct DiaryImage {
@@ -27,21 +27,9 @@ export struct DiaryImage {
     this.active = true
     this.failed = false
     try {
-      const buffer = await photoBuffer(this.name)
-      if (version !== this.version) return
-      const source = image.createImageSource(buffer)
-      try {
-        const size = (await source.getImageInfo()).size
-        const scale = Math.min(1, (this.expanded ? 2048 : 256) / Math.max(size.width, size.height))
-        const pixels = await source.createPixelMap({
-          desiredSize: { width: Math.max(1, Math.round(size.width * scale)),
-            height: Math.max(1, Math.round(size.height * scale)) }
-        })
-        if (version === this.version) this.pixels = pixels
-        else pixels.release()
-      } finally {
-        source.release()
-      }
+      const pixels = await loadPixels(this.name, this.expanded, () => version === this.version)
+      if (version === this.version) this.pixels = pixels
+      else pixels?.release()
     } catch (_) {
       if (version === this.version) this.failed = true
     }
@@ -51,8 +39,10 @@ export struct DiaryImage {
     Stack() {
       if (this.pixels) {
         Image(this.pixels).width('100%').height('100%').objectFit(this.expanded ? ImageFit.Contain : ImageFit.Cover)
+      } else if (this.failed) {
+        Button('重试').fontSize(13).onClick(() => { this.load() })
       } else {
-        Text(this.failed ? '图片不可用' : '加载中…').fontSize(12)
+        Text('加载中…').fontSize(12)
       }
     }.width('100%').height(this.expanded ? '100%' : 84).borderRadius(10).clip(true)
       .onVisibleAreaChange([0], (visible: boolean) => {

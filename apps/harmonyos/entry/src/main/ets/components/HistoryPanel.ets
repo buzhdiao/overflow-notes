@@ -1,4 +1,4 @@
-import { DiaryHistory, Revision } from '../database/DiaryHistory'
+import { DiaryHistory, Revision, RevisionDifference } from '../database/DiaryHistory'
 import { DiaryPalette } from '../model/DiaryPalette'
 
 @Component
@@ -8,6 +8,8 @@ export struct HistoryPanel {
   onChange: (day: string) => void = () => {}
   onBusy: (busy: boolean) => void = () => {}
   @StorageProp('diaryPalette') colors: DiaryPalette = new DiaryPalette()
+  @State selected: number = -1
+  @State changes: RevisionDifference[] = []
   @State trash: boolean = false
   @State entries: Revision[] = []
   @State more: boolean = false
@@ -17,6 +19,19 @@ export struct HistoryPanel {
 
   aboutToAppear(): void {
     this.load(false)
+  }
+
+  async preview(item: Revision): Promise<void> {
+    this.busy = true
+    this.message = ''
+    try {
+      this.changes = await this.history.compare(item)
+      this.selected = item.id
+    } catch (_) {
+      this.message = '无法比较，版本可能已过期'
+    } finally {
+      this.busy = false
+    }
   }
 
   async load(append: boolean): Promise<void> {
@@ -66,6 +81,8 @@ export struct HistoryPanel {
         Button(this.trash ? '查看当日历史' : '回收站').onClick(() => {
           this.trash = !this.trash
           this.entries = []
+          this.selected = -1
+          this.changes = []
           this.load(false)
         })
       }
@@ -84,7 +101,20 @@ export struct HistoryPanel {
               Text(item.day + (item.removed ? ' · 已删除' : '')).fontColor(this.colors.ink)
               Text(new Date(item.recorded).toLocaleString()).fontColor(this.colors.muted).fontSize(13)
               Text(item.snippet).maxLines(3).fontColor(this.colors.ink)
-              Button('恢复此版本').backgroundColor(this.colors.accent).fontColor(this.colors.onAccent).onClick(() => { this.confirm(item) })
+              if (this.selected === item.id) {
+                if (!this.changes.length) {
+                  Text('两个版本内容相同').fontColor(this.colors.muted)
+                }
+                ForEach(this.changes, (part: RevisionDifference) => {
+                  Text(part.label).fontColor(this.colors.accent).fontWeight(FontWeight.Bold)
+                  Text('当前 · ' + (part.current || '空')).fontColor(this.colors.muted)
+                  Text('恢复后 · ' + (part.previous || '空')).fontColor(this.colors.ink)
+                }, (part: RevisionDifference) => part.label)
+                Button('恢复此版本').backgroundColor(this.colors.accent).fontColor(this.colors.onAccent)
+                  .onClick(() => { this.confirm(item) })
+              } else {
+                Button('查看差异').onClick(() => { this.preview(item) })
+              }
             }.width('100%').padding(12).backgroundColor(this.colors.paper).borderRadius(14)
           }
         }, (item: Revision) => String(item.id))

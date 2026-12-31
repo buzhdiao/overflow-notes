@@ -10,7 +10,12 @@ const source = (f) =>
     .readFileSync('ets/' + f + '.ets', 'utf8')
     .replace(/^import .*$/gm, '')
     .replaceAll('export ', '')
-global.AppStorage = { get: () => ({}) }
+let queued = 0
+global.queueBackup = () => {
+  queued++
+}
+const storage = new Map()
+global.AppStorage = { get: (key) => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) }
 
 const component = (f) =>
   source(f)
@@ -18,13 +23,14 @@ const component = (f) =>
     .replace('@Entry', '')
     .replace('@Component\nstruct', 'class')
     .replaceAll('@State ', '')
-    .replaceAll("@StorageProp('diaryPalette') ", '') + '}\n'
+    .replace(/@(StorageProp|Watch)\('[^']+'\) /g, '') + '}\n'
 const code =
   [
     'common/PrivacyGuard',
     'common/NotebookFingerprint',
     'common/PasswordCrypto',
     'database/SecureRecords',
+    'database/AppLock',
     'database/PrivateDiary',
     'model/DiaryFormat',
   ]
@@ -32,7 +38,8 @@ const code =
     .join('\n') +
   source('database/NotebookStore').replaceAll('base64', 'bookCodec') +
   component('pages/NotebookPage') +
-  component('components/PrivateDiaryPanel')
+  component('components/PrivateDiaryPanel') +
+  component('components/AppLockPanel')
 const sql = new DatabaseSync(':memory:')
 const db = {
   initialize() {},
@@ -211,11 +218,21 @@ global.userAuth = {
   },
 }
 global.promptAction = { showToast() {} }
-const { NotebookStore, BookNote, NotebookPage, PrivateDiary, PrivateDiaryPanel } = Function(
+const {
+  NotebookStore,
+  BookNote,
+  NotebookPage,
+  PrivateDiary,
+  PrivateDiaryPanel,
+  AppLock,
+  AppLockPanel,
+  LockedDrafts,
+} = Function(
   'DatabaseHelper',
   'relationalStore',
   'getContext',
-  stripTypeScriptTypes(code) + ';return {NotebookStore,BookNote,NotebookPage,PrivateDiary,PrivateDiaryPanel}',
+  stripTypeScriptTypes(code) +
+    ';return {NotebookStore,BookNote,NotebookPage,PrivateDiary,PrivateDiaryPanel,AppLock,AppLockPanel,LockedDrafts}',
 )({ getInstance: () => db }, { ConflictResolution: {} }, () => ({
   eventHub: hub,
   filesDir: '/test',
@@ -234,7 +251,19 @@ const tick = () => new Promise((r) => setImmediate(r))
   const publicPage = new NotebookPage()
   global.router = { getParams: () => ({ bookId: 'default', noteId: original.id }) }
   await publicPage.openRoute()
+  assert.equal(publicPage.title, '')
+  publicPage.appUnlocked = true
+  await publicPage.openRoute()
   assert.equal(publicPage.title, '旧标题')
+  publicPage.content = '刚输入的内容'
+  sql.exec("CREATE TRIGGER reject_delete BEFORE UPDATE OF deleted_at ON notes BEGIN SELECT RAISE(ABORT,'fail'); END")
+  await publicPage.remove(false)
+  assert.equal(publicPage.content, '刚输入的内容')
+  assert.equal((await books.notes())[0].content, original.content)
+  sql.exec('DROP TRIGGER reject_delete')
+  await publicPage.remove(false)
+  assert.equal((await books.notes(true))[0].content, '刚输入的内容')
+  await books.restore(original.id)
   publicPage.closeBook()
   await books.create('locked', pw)
   let book = (await books.books())[1]
@@ -277,7 +306,9 @@ const tick = () => new Promise((r) => setImmediate(r))
   assert.equal((await books.notes(false, note.id))[0].content, 'private version 1')
   sql.exec("CREATE TRIGGER fail BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'write'); END")
   note.content = 'private draft'
+  const previousBackups = queued
   await assert.rejects(books.save(note))
+  assert.equal(queued, previousBackups)
   assert.equal(sql.prepare('select count(*) n from locked_drafts').get().n, 1)
   for (const t of ['notes', 'note_history', 'locked_drafts'])
     assert(!JSON.stringify(sql.prepare('select * from ' + t).all()).includes('private'))
@@ -285,7 +316,37 @@ const tick = () => new Promise((r) => setImmediate(r))
   sql.exec('DROP TRIGGER fail')
   await books.unlock(book, fresh)
   assert.equal((await books.notes())[0].content, note.content)
+  assert.equal(queued, previousBackups + 1)
+  // BUG-02。草稿表本身写入失败，只剩内存密文。恢复后只回放一次，且允许改密。
+  sql.exec("CREATE TRIGGER full BEFORE INSERT ON locked_drafts BEGIN SELECT RAISE(ABORT, 'full'); END")
+  note.content = 'only in memory'
+  await assert.rejects(books.save(note))
+  books.lock()
+  sql.exec('DROP TRIGGER full')
+  sql.exec("CREATE TRIGGER fail BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'retry'); END")
+  await assert.rejects(books.unlock(book, fresh))
+  sql.exec('DROP TRIGGER fail')
+  await books.unlock(book, fresh)
+  assert.equal((await books.notes())[0].content, note.content)
+  const historyCount = (await books.notes(false, note.id)).length
+  await books.unlock(book, fresh)
+  assert.equal((await books.notes(false, note.id)).length, historyCount)
+  assert.equal((await new LockedDrafts(db, book.id).all()).size, 0)
+  await books.changePassword(book, fresh, fresh)
+  book = (await books.books())[1]
+  await books.unlock(book, fresh)
+  const race = new LockedDrafts(db, 'race')
+  await race.put('item', 'old')
+  sql.exec("CREATE TRIGGER full BEFORE INSERT ON locked_drafts BEGIN SELECT RAISE(ABORT, 'full'); END")
+  await assert.rejects(race.put('item', 'new'))
+  race.committed('item', 'old')
+  assert.equal((await race.all()).get('item'), 'new')
+  sql.exec('DROP TRIGGER full')
+
+  assert.equal(await books.idleMinutes(), 5)
+  await books.setIdleMinutes(1)
   const page = new NotebookPage()
+  page.appUnlocked = true
   global.router = { getParams: () => ({ bookId: book.id, noteId: note.id }) }
   await page.openRoute()
   assert.equal(page.mode, 'shelf')
@@ -295,6 +356,12 @@ const tick = () => new Promise((r) => setImmediate(r))
   await page.enter()
   assert.equal(page.mode, 'list')
   page.edit(page.notes[0])
+  page.content = '最新密文正文'
+  await page.remove(false)
+  const trashed = (await books.notes(true))[0]
+  assert.equal(trashed.content, '最新密文正文')
+  await books.restore(trashed.id)
+  page.edit((await books.notes())[0])
   page.content = 'changed'
   screenOff()
   assert.equal(page.content, '')
@@ -302,7 +369,40 @@ const tick = () => new Promise((r) => setImmediate(r))
   while (page.busy) await tick()
   assert.equal((await books.notes())[0].content, 'changed')
   assert(!privacy)
-  await books.remove(note.id)
+  await page.choose(book)
+  page.password = fresh
+  await page.enter()
+  assert.equal(page.idle, 1)
+  page.edit(page.notes[0])
+  page.content = 'idle draft'
+  const timer = global.setTimeout
+  let idleLock
+  global.setTimeout = (fn, delay) => {
+    assert.equal(delay, 60000)
+    idleLock = fn
+    return -1
+  }
+  page.touch()
+  global.setTimeout = timer
+  idleLock()
+  assert.equal(page.mode, 'shelf')
+  assert.equal(page.content, '')
+  while (page.busy) await tick()
+  assert.equal((await books.notes())[0].content, 'idle draft')
+  for (let i = 0; i < 26; i++) {
+    const entry = new BookNote()
+    entry.title = 'batch ' + i
+    await books.save(entry)
+  }
+  await page.choose(book)
+  page.password = fresh
+  await page.enter()
+  assert.equal(page.notes.length, 24)
+  await page.loadMore(false)
+  assert.equal(page.notes.length, 27)
+  assert.equal(new Set(page.notes.map((n) => n.id)).size, 27)
+  page.closeBook()
+  for (const item of await books.notes()) await books.remove(item.id)
   sql.exec('UPDATE notes SET deleted_at=1 WHERE deleted_at>0')
   assert.equal((await books.notes(true)).length, 0)
   assert.equal((await books.notes(false, note.id)).length, 0)
@@ -323,12 +423,40 @@ const tick = () => new Promise((r) => setImmediate(r))
   assert.equal(await diary.unlock(pw, false), 'keep this')
   assert(diary.recovered)
   await diary.save('keep this')
+  assert.equal((await diary.versions(false))[0].text, 'secret')
+  await diary.save('')
+  assert.equal((await diary.versions(true))[0].text, 'keep this')
+  assert(await diary.blocksImport())
+  sql.exec('DROP TABLE private_removed')
+  await PrivateDiary.initialize(db)
+  assert(await diary.blocksImport())
+  await diary.allowImport()
+  await PrivateDiary.initialize(db)
+  assert.equal(await diary.blocksImport(), false)
+  await diary.save('now')
+  assert.equal(await diary.blocksImport(), false)
+  assert(!JSON.stringify(sql.prepare('SELECT * FROM private_history').all()).includes('keep this'))
+  sql.exec("CREATE TRIGGER fail BEFORE UPDATE ON private_history BEGIN SELECT RAISE(ABORT, 'write'); END")
+  await assert.rejects(diary.changePassword(pw, fresh))
+  sql.exec('DROP TRIGGER fail')
+  assert.equal((await diary.versions(true))[0].text, 'keep this')
   await assert.rejects(diary.changePassword('bad', fresh))
   await diary.changePassword(pw, fresh)
   diary = new PrivateDiary(day)
   await assert.rejects(diary.unlock(pw, false))
-  assert.equal(await diary.unlock(fresh, false), 'keep this')
+  await assert.rejects(diary.versions(false))
+  assert.equal(await diary.unlock(fresh, false), 'now')
+  assert.equal((await diary.versions(false))[0].text, 'secret')
+  const removed = (await diary.versions(true))[0]
+  assert.equal(removed.text, 'keep this')
+  await diary.save(removed.text, removed.id)
+  assert.equal((await diary.versions(true)).length, 0)
+  await diary.save('')
+  sql.exec('UPDATE private_history SET recorded=1 WHERE removed=1')
+  assert.equal((await diary.versions(true)).length, 0)
+  await diary.save('keep this')
   await diary.close()
+  await assert.rejects(diary.versions(false))
   const panel = new PrivateDiaryPanel()
   panel.day = day
   await panel.start()
@@ -355,6 +483,91 @@ const tick = () => new Promise((r) => setImmediate(r))
   panel3.password = fresh
   await panel3.submit()
   assert.equal(panel3.text, 'on exit')
+  await panel3.browse(false)
+  assert(panel3.versions.length > 0)
   panel3.exit()
+  assert.equal(panel3.versions.length, 0)
+  await tick()
   console.log('private rekey, pending save retry, background, late unlock, screen off OK')
+  const ctx = { eventHub: hub }
+  const firstInit = AppLock.initialize(ctx)
+  assert.equal(storage.get('appUnlocked'), false)
+  await firstInit
+  assert.equal(storage.get('appUnlocked'), true)
+  const appPassword = 'different application lock'
+  const settings = new AppLockPanel()
+  settings.settings = true
+  settings.status = 'disabled'
+  settings.useFingerprint = true
+  settings.next = appPassword
+  settings.repeat = 'wrong'
+  await settings.submit('configure')
+  assert.equal(storage.get('appLockState'), 'disabled')
+  settings.repeat = appPassword
+  await settings.submit('configure')
+  assert.equal(settings.next, '')
+  assert.equal(storage.get('appFingerprint'), true)
+  await AppLock.initialize(ctx)
+  assert.equal(storage.get('appUnlocked'), false)
+  await assert.rejects(AppLock.unlock(fresh, false))
+  assert.equal(storage.get('appUnlocked'), false)
+  approved = false
+  await assert.rejects(AppLock.unlock('', true))
+  approved = true
+  await AppLock.unlock('', true)
+  assert.equal(storage.get('appUnlocked'), true)
+  screenOff()
+  assert.equal(storage.get('appUnlocked'), false)
+  const delayed = AppLock.unlock(appPassword, false)
+  hub.emit('diaryBackground')
+  await assert.rejects(delayed)
+  assert.equal(storage.get('appUnlocked'), false)
+  await AppLock.unlock(appPassword, false)
+  await assert.rejects(AppLock.configure(fresh, '', false, true))
+  await AppLock.configure(appPassword, 'new application lock', false, false)
+  hub.emit('diaryBackground')
+  assert.equal(storage.get('appUnlocked'), false)
+  await assert.rejects(AppLock.unlock('', true))
+  await assert.rejects(AppLock.unlock(appPassword, false))
+  const query = db.querySql
+  db.querySql = () => {
+    throw new Error('read failure')
+  }
+  await AppLock.initialize(ctx)
+  assert.equal(storage.get('appUnlocked'), false)
+  assert.equal(storage.get('appLockState'), 'error')
+  await assert.rejects(AppLock.unlock('new application lock', false))
+  db.querySql = query
+  await AppLock.initialize(ctx)
+  await AppLock.unlock('new application lock', false)
+  await AppLock.configure('new application lock', '', false, true)
+  assert.equal(storage.get('appLockState'), 'disabled')
+  const stillPrivate = new PrivateDiary(day)
+  await assert.rejects(stillPrivate.unlock('new application lock', false))
+  assert.equal(await stillPrivate.unlock(fresh, false), 'on exit')
+  const other = new PrivateDiary('2026-12-30')
+  await other.unlock(fresh, false)
+  await other.save('other day')
+  await other.close()
+  sql.exec("CREATE TRIGGER fail BEFORE DELETE ON private_history BEGIN SELECT RAISE(ABORT, 'write'); END")
+  await assert.rejects(stillPrivate.eraseDay())
+  assert(sql.prepare('SELECT 1 FROM private_diary WHERE stamp=?').get(day))
+  sql.exec('DROP TRIGGER fail')
+  assert.equal(await stillPrivate.blocksImport(), false)
+  await stillPrivate.eraseDay()
+  assert(await stillPrivate.blocksImport())
+  assert.deepEqual(await stillPrivate.versions(true), [])
+  assert.deepEqual(await stillPrivate.versions(false), [])
+  await stillPrivate.close()
+  await assert.rejects(stillPrivate.eraseDay())
+  const reopened = new PrivateDiary(day)
+  assert.equal(await reopened.unlock(fresh, false), '')
+  await reopened.allowImport()
+  assert.equal(await reopened.blocksImport(), false)
+  await reopened.close()
+  await assert.rejects(reopened.allowImport())
+  assert(sql.prepare('SELECT 1 FROM private_diary WHERE stamp=?').get('2026-12-30'))
+  console.log(
+    'memory-only draft, independent lock, fingerprint, page loading, idle lock, private history + trash OK',
+  )
 })()

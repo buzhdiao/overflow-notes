@@ -28,6 +28,8 @@ const db = {
       goToNextRow: () => ++i < rows.length,
       getString: (k) => rows[i][k],
       getLong: (k) => rows[i][k],
+      isColumnNull: (k) => rows[i][k] === null,
+      getBlob: (k) => rows[i][k],
       getDouble: (k) => rows[i][k],
       close() {},
     }
@@ -66,22 +68,26 @@ const page =
   read('pages/DiaryPage')
     .split('  @Builder')[0]
     .replace('@Entry\n@Component\nstruct', 'class')
-    .replace(/@(State|StorageProp\([^)]*\)) /g, '') + '}'
+    .replace(/@(State|Watch\([^)]*\)|StorageProp\([^)]*\)) /g, '') + '}'
 const source =
   [
     'model/Diary',
     'model/Tasks',
+    'model/DiaryPrompts',
+    'database/DeferredPlan',
+    'database/MediaStore',
     'model/DiaryFormat',
     'database/DiarySchema',
     'database/DiaryStore',
     'database/DiaryHistory',
+    'services/DiarySaveService',
     '../../test/DiaryPlan.test',
   ]
     .map(read)
     .join('\n') +
   '\n' +
   page +
-  '\nreturn {DiaryPage,DiaryHistory,migrateDiary,dayKey,previousDay,diaryPlanTest}'
+  '\nreturn {DiaryPage,DiaryHistory,DailyWeather,MediaStore,loadPrompts,savePrompts,migrateDiary,dayKey,previousDay,diaryPlanTest}'
 const output = ts.transpileModule(source, {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -90,7 +96,18 @@ assert.deepEqual(output.diagnostics, [])
 class Stub {
   scrollTo() {}
 }
-const { DiaryPage, DiaryHistory, migrateDiary, dayKey, previousDay, diaryPlanTest } = new Function(
+const {
+  DiaryPage,
+  DiaryHistory,
+  DailyWeather,
+  MediaStore,
+  loadPrompts,
+  savePrompts,
+  migrateDiary,
+  dayKey,
+  previousDay,
+  diaryPlanTest,
+} = new Function(
   'DatabaseHelper',
   'relationalStore',
   'Scroller',
@@ -115,6 +132,7 @@ const { DiaryPage, DiaryHistory, migrateDiary, dayKey, previousDay, diaryPlanTes
   }),
 )
 ;(async () => {
+  global.queueBackup = () => {}
   diaryPlanTest()
   sql.exec(`CREATE TABLE notes(id INTEGER PRIMARY KEY);
  CREATE TABLE diary(day TEXT PRIMARY KEY,plan TEXT,action TEXT,review TEXT,improve TEXT,weather TEXT,score INTEGER DEFAULT 0);
@@ -123,13 +141,54 @@ const { DiaryPage, DiaryHistory, migrateDiary, dayKey, previousDay, diaryPlanTes
   failure = 'CREATE TABLE IF NOT EXISTS diary_reviews'
   await assert.rejects(migrateDiary(db))
   assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 1)
+  failure = 'CREATE TABLE diary_thumbnails'
+  await assert.rejects(migrateDiary(db))
+  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 2)
+  assert.equal(sql.prepare("SELECT * FROM pragma_table_info('diary') WHERE name='mood'").get(), undefined)
+  sql.exec(`INSERT INTO daily_weather VALUES ('2024-02-27',1708992000000,NULL,NULL,'旧地点','晴','手动');
+    INSERT INTO diary(day,plan,action,review,improve,weather,manual_plan) VALUES
+    ('2024-02-25','','','','','',1),('2024-02-26','','','','','',1);
+    INSERT INTO diary_history (day,recorded,removed) VALUES ('2024-02-25',1,1);`)
+  failure = 'CREATE INDEX incoming_source'
+  await assert.rejects(migrateDiary(db))
+  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 3)
+  assert.equal(sql.prepare("SELECT 1 FROM sqlite_master WHERE name='diary_incoming'").get(), undefined)
   failure = ''
   await migrateDiary(db)
   await migrateDiary(db)
+  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 4)
   const page = new DiaryPage()
+  page.appUnlocked = true
   page.armClock = page.autoBackup = page.configureSchedule = page.fetchWeather = () => {}
   const store = page.store,
     history = new DiaryHistory()
+  assert.equal((await store.read('2024-02-25')).removed, true)
+  assert.equal((await store.read('2024-02-26')).removed, false)
+  assert.equal((await store.observation('2024-02-27')).status, 'legacy')
+  const weather = new DailyWeather(new Date('2024-02-26T01:00:00Z'), 20, 110)
+  weather.day = '2024-02-26'
+  weather.offsetMinutes = 480
+  weather.source = '手动'
+  weather.summary = '中雨'
+  weather.temperature = 0
+  await store.saveManual(weather)
+  const readBack = await store.observation(weather.day)
+  assert.equal(readBack.localClock(), '09:00')
+  assert.equal(readBack.temperature, 0)
+  assert.equal(readBack.zone(), 'UTC+08:00')
+  weather.source = '系统'
+  weather.summary = '晴'
+  await store.record(weather)
+  assert.equal((await store.observation(weather.day)).summary, '中雨')
+  const prompts = await loadPrompts()
+  prompts[4] = '日常模板'
+  await savePrompts(prompts)
+  assert.equal((await loadPrompts())[4], '日常模板')
+  failure = 'INSERT INTO diary_prompts'
+  await assert.rejects(savePrompts(['新', '', '', '', '']))
+  failure = ''
+  assert.equal((await loadPrompts())[4], '日常模板')
+  console.log('版本 3 回滚、旧空计划、时区与模板通过')
   const day = '2024-02-29'
   assert.equal((await store.read('2024-02-28')).scored, true)
   await page.selectDay(day)
@@ -140,9 +199,37 @@ const { DiaryPage, DiaryHistory, migrateDiary, dayKey, previousDay, diaryPlanTes
   assert.equal(await page.flush(), true)
   assert.equal((await store.read(day)).scored, true)
   const entry = await store.read(day)
+  entry.mood = '😊 开心'
+  entry.tags = ['生活', '读书']
+  entry.favorite = true
   entry.photos = ['4_keep', '4_delete']
   await store.save(entry)
-  sql.exec("INSERT INTO diary_images(name) VALUES ('4_keep'),('4_delete')")
+  sql.exec("INSERT INTO diary_images VALUES ('4_keep',0,x'01'),('4_delete',0,x'02'),('orphan',0,x'03')")
+  const media = new MediaStore()
+  assert.equal((await media.usage()).orphanCount, 1)
+  assert.equal((await media.days(''))[0].day, day)
+  await media.cache('4_keep', new Uint8Array([1, 2, 3]).buffer)
+  assert.equal((await media.cached('4_keep')).byteLength, 3)
+  await media.cache('4_keep', new ArrayBuffer(131073))
+  assert.equal((await media.cached('4_keep')).byteLength, 3)
+  for (let i = 0; i < 260; i++) {
+    const name = 'preview-' + i
+    sql.prepare("INSERT INTO diary_images VALUES (?,0,x'01')").run(name)
+    await media.cache(name, new ArrayBuffer(128))
+  }
+  assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM diary_thumbnails').get().n, 256)
+  await media.clearCache()
+  assert.equal(await media.cached('4_keep'), null)
+  await media.removeOrphans()
+  assert.equal(await media.check(), true)
+  sql.exec("INSERT INTO diary_images VALUES ('4_keep',2,x'01')")
+  assert.equal(await media.check(), false)
+  sql.exec("UPDATE diary_images SET part=1 WHERE part=2")
+  assert.equal(await media.check(), false)
+  sql.exec("UPDATE diary_images SET data=zeroblob(196608) WHERE name='4_keep' AND part=0")
+  assert.equal(await media.check(), true)
+  sql.exec('DELETE FROM diary_images WHERE part=1')
+  assert.equal(await media.check(), true)
   failure = 'UPDATE diary SET plan'
   await assert.rejects(history.remove(day))
   assert.equal((await history.list('', true)).length, 0)
@@ -150,7 +237,11 @@ const { DiaryPage, DiaryHistory, migrateDiary, dayKey, previousDay, diaryPlanTes
   failure = ''
   await history.remove(day)
   assert.equal((await store.read(day)).hasContent(), false)
+  assert.equal((await store.read(day)).removed, true)
   const [item] = await history.list('', true)
+  assert.ok((await history.compare(item)).some((change) => change.previous === '生活、读书'))
+  await media.removeOrphans()
+  assert.equal((await media.usage()).photos, 2)
   failure = 'INSERT OR REPLACE INTO diary (day'
   await assert.rejects(history.restore(item))
   assert.equal((await history.list('', true)).length, 1)
@@ -158,6 +249,9 @@ const { DiaryPage, DiaryHistory, migrateDiary, dayKey, previousDay, diaryPlanTes
   await history.restore(item)
   assert.equal((await history.list('', true)).length, 0)
   assert.deepEqual((await store.read(day)).photos, entry.photos)
+  assert.equal((await store.read(day)).removed, false)
+  assert.equal((await store.read(day)).favorite, true)
+  assert.equal((await store.read(day)).mood, '😊 开心')
   assert.equal((await store.read(day)).fields[4], '随笔')
   await page.selectDay(day)
   await page.removePhoto('4_delete')
@@ -169,6 +263,66 @@ const { DiaryPage, DiaryHistory, migrateDiary, dayKey, previousDay, diaryPlanTes
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM diary_images').get().n, 1)
   await assert.rejects(history.restore(item))
   console.log('迁移中断重试、清单、主动零分、历史恢复回滚和图片引用清理通过')
+  const save = store.save.bind(store)
+  let resume
+  store.save = async (row) => {
+    await save(row)
+    await new Promise((resolve) => {
+      resume = resolve
+    })
+  }
+  page.change(4, '第一段')
+  const writing = page.flush()
+  await new Promise((resolve) => setImmediate(resolve))
+  store.save = save
+  page.change(4, '第二段')
+  resume()
+  assert(await writing)
+  assert.equal((await store.read(day)).fields[4], '第二段')
+  await page.flush()
+  page.privateOpen = true
+  page.appUnlocked = false
+  page.gateChanged()
+  assert.equal(page.privateOpen, false)
+  page.appUnlocked = true
+  const inheritedDay = '2024-03-21'
+  await store.ensureDay('2024-03-20')
+  await store.ensureDay(inheritedDay)
+  sql.exec("UPDATE diary SET improve='只有继承计划' WHERE day='2024-03-20'")
+  await history.remove(inheritedDay)
+  await history.remove(inheritedDay)
+  const bin = (await history.list('', true)).filter(item => item.day === inheritedDay)
+  assert.equal(bin.length, 1)
+  assert.equal((await history.list(inheritedDay, false)).length, 0)
+  assert((await history.compare(bin[0])).some(item => item.previous.includes('只有继承计划')))
+  await history.restore(bin[0])
+  assert.equal((await store.read(inheritedDay)).manualPlan, false)
+  assert.equal((await store.read(inheritedDay)).fields[0], '只有继承计划')
+  sql.exec("UPDATE diary SET improve='修改后的改进' WHERE day='2024-03-20'")
+  assert.equal((await store.read(inheritedDay)).fields[0], '修改后的改进')
+  sql.exec("UPDATE diary SET manual_plan=1, improve='', plan='- [>] 延期项目 〔延期至 2024-03-21〕' WHERE day='2024-03-20'")
+  await history.remove(inheritedDay)
+  const [deferredOnly] = await history.list('', true)
+  assert.equal(deferredOnly.day, inheritedDay)
+  await history.restore(deferredOnly)
+  assert.equal((await store.read(inheritedDay)).fields[0], '- [ ] 延期项目')
+  const targetDay = '2024-03-05'
+  await store.ensureDay(targetDay)
+  sql.exec("UPDATE diary SET plan_snapshot='旧计划',weather='晴' WHERE day='2024-03-05'")
+  await history.snapshot(targetDay)
+  const [past] = await history.list(targetDay, false)
+  sql.exec("UPDATE diary SET weather='雨',plan_snapshot='' WHERE day='2024-03-05'")
+  const changes = await history.compare(past)
+  assert(changes.some(part => part.previous === '晴' && part.current === '雨'))
+  assert(changes.some(part => part.previous.includes('旧计划')))
+  await store.ensureDay('2024-03-04')
+  sql.exec("UPDATE diary SET improve='新计划' WHERE day='2024-03-04'")
+  await history.restore(past)
+  assert.equal((await store.read(targetDay)).fields[0], '新计划')
+  await history.remove('2024-03-04')
+  await history.restore(past)
+  assert.equal((await store.read(targetDay)).fields[0], '')
+  assert.equal((await store.read(targetDay)).weather, '晴')
   const today = dayKey(new Date()),
     yesterday = previousDay(today)
   await page.refreshDay()
@@ -180,6 +334,18 @@ const { DiaryPage, DiaryHistory, migrateDiary, dayKey, previousDay, diaryPlanTes
   assert.equal(page.entry.day, yesterday)
   assert.equal(page.pending, true)
   page.privateOpen = false
+  assert.equal(page.dailyPending, true)
+  const refresh = page.refreshDay.bind(page)
+  let resumed = 0
+  page.refreshDay = () => { resumed++ }
+  page.tab = 'stats'
+  page.resumeDaily()
+  assert.equal(resumed, 0)
+  page.tab = ''
+  page.resumeDaily()
+  page.resumeDaily()
+  assert.equal(resumed, 1)
+  page.refreshDay = refresh
   await page.followDate(today)
   assert.equal(page.entry.day, today)
   await page.selectDay(yesterday)

@@ -2,6 +2,7 @@ import { DiaryImage } from './DiaryImage'
 
 @Component
 export struct PhotoViewer {
+  readOnly: boolean = false
   names: string[] = []
   @State current: number = 0
   @State zoom: number = 1
@@ -27,7 +28,7 @@ export struct PhotoViewer {
         Blank()
         Text((this.current + 1) + ' / ' + this.names.length).fontColor(Color.White)
         Blank()
-        Button('移除').backgroundColor('#95302C').onClick(() => {
+        Button('移除').visibility(this.readOnly ? Visibility.Hidden : Visibility.Visible).backgroundColor('#95302C').onClick(() => {
           AlertDialog.show({
             title: '从这篇日记移除图片？',
             primaryButton: { value: '取消', action: () => {} },

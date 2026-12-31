@@ -1,3 +1,5 @@
+import { appendTask, PlanItem } from '../model/Tasks'
+import { deferredRange } from './DeferredPlan'
 import { relationalStore } from '@kit.ArkData'
 import { JOURNAL_INDEX, Diary, DailyWeather, dayKey, localDay, previousDay } from '../model/Diary'
 import { DatabaseHelper } from './DatabaseHelper'
@@ -35,7 +37,7 @@ export class DiaryStore {
 
   async observation(day: string): Promise<DailyWeather | null> {
     const rows = await this.db.getStore().querySql(
-      'SELECT captured, latitude, longitude, place, summary, source FROM daily_weather WHERE day = ?', [day])
+      'SELECT captured, latitude, longitude, place, summary, source, offset_minutes, observed, temperature, status FROM daily_weather WHERE day = ?', [day])
     try {
       if (!rows.goToFirstRow()) return null
       const manual = rows.getString(5) === '手动'
@@ -45,6 +47,10 @@ export class DiaryStore {
       item.place = rows.getString(3)
       item.summary = rows.getString(4)
       item.source = rows.getString(5)
+      item.offsetMinutes = rows.getLong(6)
+      item.observed = rows.getLong(7)
+      item.temperature = rows.isColumnNull(8) ? null : rows.getDouble(8)
+      item.status = rows.getString(9)
       return item
     } finally {
       rows.close()
@@ -53,45 +59,73 @@ export class DiaryStore {
 
   async record(item: DailyWeather): Promise<void> {
     await this.db.getStore().executeSql(
-      'INSERT OR IGNORE INTO daily_weather VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [item.day, item.captured, item.latitude, item.longitude, item.place, item.summary, item.source])
-    if (item.summary) {
+      'INSERT OR IGNORE INTO daily_weather VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [item.day, item.captured, item.latitude, item.longitude, item.place, item.summary, item.source,
+        item.offsetMinutes, item.observed, item.temperature, item.status])
+    if (item.summary || item.status === 'failed') {
       await this.db.getStore().executeSql(
-        "UPDATE daily_weather SET summary = ?, source = ? WHERE day = ? AND captured = ? AND summary = ''",
-        [item.summary, item.source, item.day, item.captured])
+        "UPDATE daily_weather SET summary=?, source=?, observed=?, temperature=?, status=? WHERE day=? AND captured=? AND summary='' AND source<>'手动'",
+        [item.summary, item.source, item.observed, item.temperature, item.status, item.day, item.captured])
     }
   }
 
   async saveManual(item: DailyWeather): Promise<void> {
     await this.db.getStore().executeSql(
-      "INSERT OR REPLACE INTO daily_weather VALUES (?, ?, NULL, NULL, ?, ?, '手动')",
-      [item.day, item.captured, item.place, item.summary])
+      "INSERT OR REPLACE INTO daily_weather VALUES (?, ?, NULL, NULL, ?, ?, '手动', ?, ?, ?, 'manual')",
+      [item.day, item.captured, item.place, item.summary, item.offsetMinutes, item.observed, item.temperature])
   }
 
-  async read(day: string): Promise<Diary> {
+  // 导出日期按升序排列。一次取回该范围的延期来源，阅读页与归档共用同一份结果。
+  async exportTasks(days: string[]): Promise<Map<string, PlanItem[]>> {
+    if (!days.length) return new Map<string, PlanItem[]>()
+    return deferredRange(this.db.getStore(), days[0], days[days.length - 1])
+  }
+
+  async read(day: string, delayed?: Map<string, PlanItem[]>, tx?: relationalStore.Transaction): Promise<Diary> {
     const entry = new Diary(day)
-    const rows = await this.db.getStore().querySql(
-      `SELECT d.plan, d.action, d.review, d.improve, d.journal, d.weather, d.photos,
-        d.manual_plan, COALESCE(prev.improve, '') AS previous_action, d.score, d.is_scored
-       FROM diary d LEFT JOIN diary prev ON prev.day = ? WHERE d.day = ?`, [previousDay(day), day])
+    const sql = `SELECT d.plan, d.action, d.review, d.improve, d.journal, d.weather, d.photos,
+        d.manual_plan, COALESCE(prev.improve, '') AS previous_action, d.score, d.is_scored, d.mood, d.tags, d.favorite, d.removed, d.plan_snapshot
+       FROM diary d LEFT JOIN diary prev ON prev.day = ? AND prev.removed=0 WHERE d.day = ?`
+    const args = [previousDay(day), day]
+    const rows = tx ? await tx.querySql(sql, args) : await this.db.getStore().querySql(sql, args)
     try {
       if (rows.goToFirstRow()) {
-        entry.loadPlan(rows.getString(0), rows.getLong(7) === 1, rows.getString(8))
+        entry.planSnapshot = rows.getString(15)
+        entry.loadPlan(rows.getString(0), rows.getLong(7) === 1, rows.getString(8) || entry.planSnapshot)
         for (let i = 1; i < entry.fields.length; i++) entry.fields[i] = rows.getString(i)
         entry.score = rows.getLong(9)
         entry.scored = rows.getLong(10) === 1
+        entry.mood = rows.getString(11)
+        entry.tags = JSON.parse(rows.getString(12)) as string[]
+        entry.favorite = rows.getLong(13) === 1
+        entry.removed = rows.getLong(14) === 1
         entry.weather = rows.getString(5)
         entry.photos = JSON.parse(rows.getString(6)) as string[]
       }
-      return entry
     } finally {
       rows.close()
     }
+    if (!entry.manualPlan && !entry.removed) {
+      const range = delayed ?? await deferredRange(this.db.getStore(), day, day, tx)
+      const incoming = range.get(day)
+      if (incoming) {
+        entry.inherited = entry.fields[0]
+        entry.incoming = []
+        for (const item of incoming) {
+          const plan = appendTask(entry.fields[0], item.text, item.count)
+          if (plan !== entry.fields[0]) entry.incoming.push({ source: item.sourceDay, raw: item.raw })
+          entry.fields[0] = plan
+        }
+      }
+    }
+    return entry
   }
 
   async save(entry: Diary): Promise<void> {
     const values: relationalStore.ValuesBucket = {
       // 自动计划在读取时从前一天推导，补写或修改 A 后仍能同步。
+      plan_snapshot: entry.manualPlan ? '' : entry.planSnapshot,
+      mood: entry.mood, tags: JSON.stringify(entry.tags), favorite: entry.favorite ? 1 : 0, removed: 0,
       day: entry.day, plan: entry.manualPlan ? entry.fields[0] : '', action: entry.fields[1],
       review: entry.fields[2], improve: entry.fields[3], weather: entry.weather,
       photos: JSON.stringify(entry.photos), manual_plan: entry.manualPlan ? 1 : 0,
@@ -103,7 +137,7 @@ export class DiaryStore {
   async exportDays(prefix: string): Promise<string[]> {
     const days: string[] = []
     const rows = await this.db.getStore().querySql(
-      'SELECT day FROM diary WHERE day LIKE ? AND day <= ? ORDER BY day', [prefix + '%', dayKey(new Date())])
+      'SELECT day FROM diary WHERE removed=0 AND day LIKE ? AND day <= ? ORDER BY day', [prefix + '%', dayKey(new Date())])
     try {
       while (rows.goToNextRow()) days.push(rows.getString(0))
       return days

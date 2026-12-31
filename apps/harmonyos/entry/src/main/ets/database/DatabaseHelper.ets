@@ -38,7 +38,7 @@ export class DatabaseHelper {
         }
         console.info('[OverflowNotes] database initialized')
       } catch (e) {
-        console.error('[OverflowNotes] initialize error:', JSON.stringify(e))
+        console.error('Encrypted database initialization failed')
         this.initPromise = null
         throw new Error(String(e))
       }

@@ -1,10 +1,16 @@
+import { Checklist, TaskProgress } from './Checklist'
+import { queueBackup } from '../common/BackupQueue'
 import { DiaryPalette } from '../model/DiaryPalette'
 import { dayKey, localDay, previousDay, DIARY_SECTIONS } from '../model/Diary'
-import { DaySummary, Summary, Review, PERIODS, SCORE_BANDS, historyFor, monthCells, periodStart,
+import { DaySummary, Summary, Review, PERIODS, SCORE_BANDS, monthCells, periodStart,
   scoreBand, shiftDays } from '../model/Insights'
 import { InsightsStore } from '../database/InsightsStore'
 import { InsightsSearch } from './InsightsSearch'
 
+// 锁屏重建时仅恢复同一周期尚未写入的普通复盘。
+const pendingReviews = new Map<string, Review>()
+const reviewWrites = new Map<string, Promise<boolean>>()
+const REVIEW_PAGE = 14
 const TABS: string[] = ['calendar', 'stats', 'review', 'search']
 const TITLES: string[] = ['日历', '统计', '复盘', '搜索']
 const KINDS: string[] = ['周', '月', '年']
@@ -33,7 +39,10 @@ export struct InsightsPanel {
   @State month: Summary = new Summary([], '', '', '')
   @State year: Summary = new Summary([], '', '', '')
   @State loaded: boolean = false
-  @State visible: number = 14
+  @State page: number = 0
+  @State history: DaySummary[] = []
+  private historyDay: string = ''
+  private cacheYear: string = ''
   @State span: number = 7
   @State busy: boolean = false
   @State message: string = ''
@@ -65,16 +74,48 @@ export struct InsightsPanel {
     this.busy = true
     this.message = ''
     try {
-      this.days = await this.store.summaries(this.today)
-      this.index.clear()
-      for (const row of this.days) this.index.set(row.day, row)
-      this.periods = await this.store.review(this.kind, this.anchor)
+      await this.prepare(this.tab, this.anchor, this.kind)
       this.loaded = true
       this.summarize()
     } catch (_) {
       this.message = '读取失败，点击重试'
     } finally {
       this.busy = false
+    }
+  }
+
+  async prepare(tab: string, anchor: string, kind: string): Promise<void> {
+    if (tab === 'search') return
+    const today = dayKey(new Date())
+    if (this.today !== today) {
+      this.today = today
+      this.cacheYear = ''
+    }
+    const year = periodStart('year', anchor)
+    if (this.cacheYear !== year) {
+      const end = shiftDays(periodStart('year', anchor, 1), 6)
+      const days = await this.store.summaries(end > today ? today : end, shiftDays(year, -30))
+      this.index.clear()
+      for (const row of days) this.index.set(row.day, row)
+      this.days = days
+      this.cacheYear = year
+    }
+    if (tab === 'calendar' && this.historyDay !== today) {
+      this.history = await this.store.summaries(today, '', true)
+      this.historyDay = today
+    }
+    if (tab === 'review') {
+      const key = kind + ':' + periodStart(kind, anchor)
+      const writing = reviewWrites.get(key)
+      if (writing) await writing
+      const pending = pendingReviews.get(key)
+      if (pending) {
+        this.periods = pending.copy()
+        this.revision++
+        this.status = '已恢复草稿，请保存'
+      } else {
+        this.periods = await this.store.review(kind, anchor)
+      }
     }
   }
 
@@ -95,6 +136,7 @@ export struct InsightsPanel {
   edit(index: number, value: string): void {
     if (this.busy || this.periods.fields[index] === value) return
     this.periods.edit(index, value)
+    pendingReviews.set(this.periods.key(), this.periods.copy())
     this.revision++
     this.status = '待保存'
     clearTimeout(this.timer)
@@ -105,8 +147,12 @@ export struct InsightsPanel {
     try {
       while (this.saved !== this.revision) {
         const version = this.revision
+        const key = this.periods.key()
+        const draft = pendingReviews.get(key)
         await this.store.save(this.periods)
+        if (pendingReviews.get(key) === draft) pendingReviews.delete(key)
         this.saved = version
+        queueBackup()
       }
       this.status = '已保存'
       return true
@@ -114,6 +160,7 @@ export struct InsightsPanel {
       this.status = '未保存，请重试'
       return false
     } finally {
+      reviewWrites.delete(this.periods.key())
       this.writing = null
     }
   }
@@ -123,6 +170,7 @@ export struct InsightsPanel {
     if (this.writing) return this.writing
     if (this.saved === this.revision) return true
     this.writing = this.write()
+    reviewWrites.set(this.periods.key(), this.writing)
     return this.writing
   }
 
@@ -141,13 +189,13 @@ export struct InsightsPanel {
     this.busy = true
     try {
       if (!await this.flush()) return
-      if (tab === 'review') this.periods = await this.store.review(kind, anchor)
+      this.status = ''
+      await this.prepare(tab, anchor, kind)
       const wasSearch = this.tab === 'search'
-      this.visible = 14
+      this.page = 0
       this.kind = kind
       this.anchor = anchor
       this.tab = tab
-      this.status = ''
       this.summarize()
       if (tab !== 'search' && !wasSearch) this.scroller.scrollEdge(Edge.Top)
     } catch (_) {
@@ -265,10 +313,10 @@ export struct InsightsPanel {
     Text('点日期查看或补写，点月份切换年月。未评分不计入平均分。')
       .fontSize(13).fontColor(this.colors.muted)
     Text('历史上的今天 · ' + this.today.slice(5)).fontColor(this.colors.ink).fontSize(17).fontWeight(FontWeight.Bold)
-    if (!historyFor(this.days, this.today).length) {
+    if (!this.history.length) {
       Text('往年这一天还没有记录').fontColor(this.colors.muted)
     }
-    ForEach(historyFor(this.days, this.today), (item: DaySummary) => {
+    ForEach(this.history, (item: DaySummary) => {
       this.record(item, false)
     }, (item: DaySummary) => item.day)
   }
@@ -308,6 +356,17 @@ export struct InsightsPanel {
     }.width('100%')
     this.overview(this.summary)
     Column({ space: 10 }) {
+      Text('日记字数').fontColor(this.colors.ink).fontSize(17).fontWeight(FontWeight.Bold)
+      Row() {
+        this.metric(this.anchor.slice(5), String(this.index.get(this.anchor)?.words ?? 0))
+        this.metric(this.anchor.slice(5, 7) + ' 月', String(this.month.words))
+        this.metric(this.anchor.slice(0, 4) + ' 年', String(this.year.words))
+      }.width('100%')
+      Text('按有记录的日期统计正文字符，空白不计。').fontSize(13).fontColor(this.colors.muted)
+      Text('计划完成率 ' + this.summary.tasks.rate()).fontSize(16).fontColor(this.colors.accent)
+      Text(this.summary.tasks.label()).fontSize(14).fontColor(this.colors.muted)
+    }.padding(14).width('100%').backgroundColor(this.colors.paper).borderRadius(16)
+    Column({ space: 10 }) {
       Text('每日分数').fontSize(17).fontColor(this.colors.ink).fontWeight(FontWeight.Bold)
       Row() {
         ForEach(this.trend(), (date: string) => {
@@ -343,7 +402,7 @@ export struct InsightsPanel {
   reviewDays(): DaySummary[] {
     const end = this.end(this.kind)
     return this.days.filter((row: DaySummary) => row.day >= this.periods.start && row.day <= end)
-      .slice(0, this.visible)
+      .slice(this.page * REVIEW_PAGE, (this.page + 1) * REVIEW_PAGE)
   }
 
   @Builder
@@ -356,6 +415,14 @@ export struct InsightsPanel {
       TextArea({ text: this.periods.fields[index], placeholder: '写下本期' + DIARY_SECTIONS[index].slice(4) })
         .fontSize(16).fontColor(this.colors.ink).backgroundColor(this.colors.soft).width('100%')
         .constraintSize({ minHeight: 90 }).onChange((value: string) => { this.edit(index, value) })
+      if (index === 0) {
+        TaskProgress({ plan: this.periods.fields[0] })
+      }
+      if (index === 0 || index === 3) {
+        Checklist({ index: index, day: this.periods.start, kind: this.kind, parentDay: this.anchor,
+          plan: this.periods.fields[0], improve: this.periods.fields[3],
+          change: (field: number, value: string) => { this.edit(field, value) } })
+      }
     }.alignItems(HorizontalAlign.Start).width('100%').padding(14).backgroundColor(this.colors.paper).borderRadius(16)
   }
 
@@ -370,6 +437,20 @@ export struct InsightsPanel {
       }, (name: string) => name)
     }.width('100%')
     this.overview(this.summary)
+    Column({ space: 8 }) {
+      Text('本期摘要').fontWeight(FontWeight.Bold).fontSize(16).fontColor(this.colors.ink)
+      Row() {
+        this.metric('最低分', this.summary.rated ? String(this.summary.low) : '—')
+        this.metric('最高分', this.summary.rated ? String(this.summary.high) : '—')
+        this.metric('日记字数', String(this.summary.words))
+        this.metric('计划完成率', this.summary.tasks.rate())
+      }.width('100%')
+      Text(this.summary.tasks.label()).fontColor(this.colors.ink).fontSize(14)
+      Text(this.periods.followUp()).fontColor(this.colors.accent).fontSize(14)
+      if (this.periods.previous.trim()) {
+        Text('上期改进  ' + this.periods.previous).fontColor(this.colors.muted).fontSize(14)
+      }
+    }.width('100%').padding(14).backgroundColor(this.colors.paper).borderRadius(16)
     this.field(0)
     this.field(1)
     this.field(2)
@@ -387,9 +468,16 @@ export struct InsightsPanel {
     ForEach(this.reviewDays(), (row: DaySummary) => {
       this.record(row, true)
     }, (row: DaySummary) => row.day)
-    if (this.summary.days > this.visible) {
-      Button('显示更多').fontColor(this.colors.ink).backgroundColor(this.colors.soft)
-        .onClick(() => { this.visible += 14 })
+    if (this.summary.days > REVIEW_PAGE) {
+      Row() {
+        Button('上一页').fontColor(this.colors.ink).backgroundColor(this.colors.soft)
+          .enabled(this.page > 0).onClick(() => { this.page-- })
+        Blank()
+        Text((this.page + 1) + ' / ' + Math.ceil(this.summary.days / REVIEW_PAGE)).fontColor(this.colors.muted)
+        Blank()
+        Button('下一页').fontColor(this.colors.ink).backgroundColor(this.colors.soft)
+          .enabled((this.page + 1) * REVIEW_PAGE < this.summary.days).onClick(() => { this.page++ })
+      }.width('100%')
     }
   }
 
@@ -426,13 +514,15 @@ export struct InsightsPanel {
           Scroll(this.scroller) {
             Column({ space: 12 }) {
               this.navigation()
-              if (this.tab === 'calendar') {
-                this.calendar()
-              } else if (this.tab === 'stats') {
-                this.stats()
-              } else {
-                this.review()
-              }
+              ForEach([this.tab + this.anchor + this.kind + this.span], (key: string) => {
+                if (this.tab === 'calendar') {
+                  this.calendar()
+                } else if (this.tab === 'stats') {
+                  this.stats()
+                } else {
+                  this.review()
+                }
+              }, (key: string) => key)
             }.width('100%').padding({ bottom: 24 }).enabled(!this.busy)
           }.width('100%').layoutWeight(1)
         }

@@ -1,35 +1,45 @@
+import { DiaryHeader } from '../components/DiaryHeader'
+import { DiaryNavigation } from '../components/DiaryNavigation'
 import { DiaryPalette } from '../model/DiaryPalette'
 import { HistoryPanel } from '../components/HistoryPanel'
 import { PhotoViewer } from '../components/PhotoViewer'
-import { DiaryHistory } from '../database/DiaryHistory'
+import { DiarySaveService } from '../services/DiarySaveService'
 import { PrivateDiaryPanel } from '../components/PrivateDiaryPanel'
 import { InsightsPanel, InsightsController } from '../components/InsightsPanel'
 import { BackupPanel } from '../components/BackupPanel'
 import { runAutoBackup } from '../utils/AutoBackup'
-import { Checklist } from '../components/Checklist'
+import { TaskProgress } from '../components/Checklist'
 import { WeatherEditor } from '../components/WeatherEditor'
 import { openDiary } from '../common/OpenDiary'
 import { router } from '@kit.ArkUI'
-import { DiaryImage } from '../components/DiaryImage'
+import { DiarySection } from '../components/DiarySection'
+import { DiaryMeta } from '../components/DiaryMeta'
+import { DailyScore } from '../components/DailyScore'
+import { DiaryPreferences } from '../components/DiaryPreferences'
+import { AlbumPanel } from '../components/AlbumPanel'
+import { AppLockPanel } from '../components/AppLockPanel'
+import { AppLock } from '../database/AppLock'
+import { queueBackup, prepareBackup } from '../common/BackupQueue'
+import { DEFAULT_HINTS, loadPrompts } from '../model/DiaryPrompts'
+import { diaryWords } from '../model/Tasks'
 import { DiaryFormat } from '../model/DiaryFormat'
 import { DiaryFormatPanel } from '../components/DiaryFormatPanel'
 import { DiarySpeech } from '../common/DiarySpeech'
 import { pickPhotos } from '../common/DiaryPhotos'
 import { common } from '@kit.AbilityKit'
 import { DiaryStore } from '../database/DiaryStore'
-import { MAX_SCORE, validScore, DIARY_SECTIONS, JOURNAL_INDEX, Diary, DailyWeather, dayKey, localDay, nextOne } from '../model/Diary'
-import { backgroundAllowed, clockText, collectToday } from '../common/DiaryWeather'
+import { validScore, JOURNAL_INDEX, Diary, DailyWeather, dayKey, localDay, nextOne } from '../model/Diary'
+import { backgroundAllowed, collectToday } from '../common/DiaryWeather'
 import { scheduleDaily } from '../common/DailySchedule'
-
-const HINTS: string[] = ['想完成什么？怎样算完成？', '实际做了什么？', '结果与预期有哪些差异？为什么？', '下一次要做出什么具体调整？',
-  '今天心情怎么样？记下生活里的小事，或是突然冒出的想法。']
 
 @Entry
 @Component
 struct DiaryPage {
+  @StorageProp('appUnlocked') @Watch('gateChanged') appUnlocked: boolean = false
+  @State hints: string[] = DEFAULT_HINTS.slice()
   @State entry: Diary = new Diary(dayKey(new Date()))
 
-  @State busy: boolean = false
+  @State @Watch('resumeDaily') busy: boolean = false
   @State ready: boolean = false
   @State status: string = ''
   @State weatherHint: string = ''
@@ -39,23 +49,19 @@ struct DiaryPage {
   @State finishing: boolean = false
   private speech?: DiarySpeech
   private store: DiaryStore = new DiaryStore()
-  private timer: number = -1
-  private revision: number = 0
-  private saved: number = 0
-  private writing: Promise<boolean> | null = null
+  private saves: DiarySaveService = new DiarySaveService(this.store)
   @State placeHint: string = ''
   @State scheduleHint: string = ''
   @State format: DiaryFormat = new DiaryFormat()
   @StorageProp('diaryPalette') colors: DiaryPalette = new DiaryPalette()
-  @State panel: string = ''
-  @State tab: string = ''
-  @State privateOpen: boolean = false
+  @State @Watch('resumeDaily') panel: string = ''
+  @State @Watch('resumeDaily') tab: string = ''
+  @State @Watch('resumeDaily') privateOpen: boolean = false
   @State collapsed: number[] = []
   @State pending: boolean = false
   private insightsController: InsightsController = new InsightsController()
   private following: boolean = true
   private focused: boolean = false
-  private lastSnapshot: number = 0
   private picker: boolean = false
   @State editingWeather: boolean = false
   private observation: DailyWeather | null = null
@@ -66,6 +72,19 @@ struct DiaryPage {
   @State today: string = dayKey(new Date())
   private collecting: boolean = false
   private visible: boolean = true
+
+  gateChanged(): void {
+    if (!this.ready) return
+    if (this.appUnlocked) {
+      if (this.visible) this.refreshDay()
+    } else {
+      this.privateOpen = false
+      this.expanded = ''
+      this.cancelSpeech()
+      this.flush()
+      if (this.tab) this.insightsController.flush()
+    }
+  }
 
   aboutToAppear(): void {
     try {
@@ -78,7 +97,7 @@ struct DiaryPage {
 
   onPageShow(): void {
     this.visible = true
-    if (this.ready) this.refreshDay()
+    if (this.ready && this.appUnlocked) this.refreshDay()
   }
 
   onPageHide(): void {
@@ -96,6 +115,7 @@ struct DiaryPage {
   }
 
   onBackPress(): boolean {
+    if (!this.appUnlocked) return false
     if (this.privateOpen) {
       this.privateOpen = false
       return true
@@ -121,7 +141,7 @@ struct DiaryPage {
       this.cancelSpeech()
       return true
     }
-    if (this.revision === this.saved) return false
+    if (this.saves.clean()) return false
     this.flush()
     return true
   }
@@ -131,6 +151,9 @@ struct DiaryPage {
     try {
       this.status = '正在打开加密日记…'
       await openDiary(getContext(this), this.store)
+      await AppLock.initialize(getContext(this) as common.UIAbilityContext)
+      prepareBackup(getContext(this))
+      this.hints = await loadPrompts()
       this.today = dayKey(new Date())
       await this.store.ensureThrough(this.today)
       this.busy = false
@@ -155,11 +178,11 @@ struct DiaryPage {
 
       this.expanded = ''
       this.entry = next
-      this.lastSnapshot = 0
+      this.saves.checkpoint()
       this.focused = false
       this.following = day === dayKey(new Date())
       this.pending = false
-      if (this.ready) this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
+      if (this.ready && this.appUnlocked) this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
       this.ready = true
       this.status = next.hasContent() ? '已保存' : '输入后自动保存'
       this.showObservation(observation)
@@ -200,19 +223,28 @@ struct DiaryPage {
 
   async followDate(day: string): Promise<void> {
     clearTimeout(this.deferred)
-    if (!this.visible || !this.following || this.entry.day === day || day !== dayKey(new Date())) return
+    if (!this.appUnlocked || !this.visible || !this.following || this.entry.day === day || day !== dayKey(new Date())) return
     this.pending = true
     if (this.busy || this.picker || this.panel || this.tab || this.expanded ||
-      this.editingWeather || this.privateOpen || this.listening >= 0 || this.writing) {
+      this.editingWeather || this.privateOpen || this.listening >= 0 || this.saves.saving()) {
       this.deferred = setTimeout(() => { this.followDate(day) }, 1500)
       return
     }
     // 正在输入或仍有未保存修改时由用户选择，避免下一次按键落在错误日期。
-    if (!this.focused && this.revision === this.saved) await this.selectDay(day)
+    if (!this.focused && this.saves.clean()) await this.selectDay(day)
+  }
+
+  private dailyPending: boolean = false
+
+  resumeDaily(): void {
+    if (!this.dailyPending || !this.visible || !this.appUnlocked || this.busy ||
+      this.panel || this.tab || this.privateOpen) return
+    this.dailyPending = false
+    this.refreshDay()
   }
 
   async refreshDay(): Promise<void> {
-    if (!this.visible) return
+    if (!this.visible || !this.appUnlocked) return
     this.armClock()
     this.configureSchedule()
     const day = dayKey(new Date())
@@ -220,7 +252,9 @@ struct DiaryPage {
       await this.store.ensureThrough(day)
       this.today = day
       await this.followDate(day)
-      if (!this.visible || this.privateOpen || this.panel || this.tab) return
+      if (!this.visible || !this.appUnlocked) return
+      this.dailyPending = this.busy || this.privateOpen || !!this.panel || !!this.tab
+      if (this.dailyPending) return
       if (this.entry.day !== day || !this.entry.weather) await this.fetchWeather()
       if (!this.busy) this.autoBackup()
     } catch (_) {
@@ -232,7 +266,7 @@ struct DiaryPage {
     if (this.busy || this.listening >= 0) return
     this.busy = true
     try {
-      if (!await this.flush() || !this.visible) return
+      if (!await this.flush() || !this.visible || !this.appUnlocked) return
       if (target === 'settings' || target === 'private') {
         this.privateOpen = target === 'private'
         this.panel = this.privateOpen ? '' : 'settings'
@@ -254,10 +288,10 @@ struct DiaryPage {
     if (item) {
       const place = item.location()
       this.placeHint = (place ? place + ' · ' : '') + (item.source === '手动' ? '' : '定位 ') +
-        clockText(new Date(item.captured))
+        item.localClock() + ' ' + item.zone() + (item.status === 'legacy' ? '（时区估算）' : '')
     }
     if (item?.summary) {
-      this.weatherHint = item.summary + ' · ' + item.source
+      this.weatherHint = item.description() + ' · ' + item.source
     } else if (this.entry.weather) {
       this.weatherHint = this.entry.weather
     } else if (this.entry.day !== dayKey(new Date())) {
@@ -269,7 +303,7 @@ struct DiaryPage {
 
   async fetchWeather(): Promise<void> {
     const day = dayKey(new Date())
-    if (this.collecting || !this.visible || new Date().getHours() < 1) return
+    if (!this.appUnlocked || this.collecting || !this.visible || new Date().getHours() < 1) return
     if (day === this.entry.day && this.observation?.summary) return
     const version = this.weatherVersion
     this.collecting = true
@@ -278,6 +312,7 @@ struct DiaryPage {
       const item = await collectToday(this.store, day, getContext(this) as common.UIAbilityContext)
       if (this.entry.day !== day || version !== this.weatherVersion) return
       this.showObservation(item)
+      if (item) queueBackup()
       if (!item) this.weatherHint = '需要大致位置权限 · 重试'
     } catch (_) {
       if (this.entry.day === day && version === this.weatherVersion) this.weatherHint = '天气不可用 · 重试'
@@ -291,6 +326,7 @@ struct DiaryPage {
     this.busy = true
     try {
       await this.store.saveManual(item)
+      queueBackup()
       this.weatherVersion++
       this.showObservation(item)
       this.editingWeather = false
@@ -318,41 +354,12 @@ struct DiaryPage {
   }
 
   scheduleSave(): void {
-    this.revision++
     this.status = '待保存'
-    clearTimeout(this.timer)
-    this.timer = setTimeout(() => { this.flush() }, 600)
+    this.saves.schedule(() => { this.flush() })
   }
 
-  // 同一时间只允许一次写入，写入期间产生的编辑在下一轮保存。
-  async writeChanges(): Promise<boolean> {
-    try {
-      while (this.saved !== this.revision) {
-        const version = this.revision
-        this.status = '保存中…'
-        if (Date.now() - this.lastSnapshot >= 300000) {
-          await new DiaryHistory().snapshot(this.entry.day)
-          this.lastSnapshot = Date.now()
-        }
-        await this.store.save(this.entry)
-        this.saved = version
-      }
-      this.status = this.entry.hasContent() ? '已保存' : '输入后自动保存'
-      return true
-    } catch (_) {
-      this.status = '保存失败，请重试'
-      return false
-    } finally {
-      this.writing = null
-    }
-  }
-
-  async flush(): Promise<boolean> {
-    clearTimeout(this.timer)
-    if (this.writing) return this.writing
-    if (this.saved === this.revision) return true
-    this.writing = this.writeChanges()
-    return this.writing
+  flush(): Promise<boolean> {
+    return this.saves.flush(this.entry, (value: string) => { this.status = value })
   }
 
   notify(message: string): void {
@@ -367,7 +374,7 @@ struct DiaryPage {
       const names = await pickPhotos(index)
       if (names.length === 0) return
       this.entry.photos = this.entry.photos.concat(names)
-      this.revision++
+      this.saves.changed()
       await this.flush()
     } catch (_) {
       this.notify('图片导入失败，请检查存储空间后重试')
@@ -379,14 +386,14 @@ struct DiaryPage {
   async removePhoto(name: string): Promise<void> {
     if (this.busy || !this.entry.photos.includes(name)) return
     this.busy = true
-    this.lastSnapshot = 0
+    this.saves.checkpoint()
     const previous = this.entry.photos
     this.entry.photos = previous.filter((item: string) => item !== name)
     this.expanded = ''
-    this.revision++
+    this.saves.changed()
     if (!await this.flush()) {
       this.entry.photos = previous
-      this.revision++
+      this.saves.changed()
       this.notify('移除失败，已保留图片')
     }
     this.busy = false
@@ -455,75 +462,34 @@ struct DiaryPage {
   }
 
   @Builder
-  attachments(index: number) {
-    Flex({ wrap: FlexWrap.Wrap }) {
-      ForEach(this.entry.photos.filter((name: string) => name.startsWith(index + '_')), (name: string) => {
-        DiaryImage({ name: name }).width('33%').padding(3).enabled(this.listening < 0)
-          .onClick(() => { this.expanded = name })
-      }, (name: string) => name)
-    }.width('100%')
-  }
-
-  @Builder
-  section(index: number) {
-    Column({ space: 6 }) {
-      Row({ space: 6 }) {
-        Text((this.collapsed.includes(index) ? '▸ ' : '▾ ') + DIARY_SECTIONS[index])
-          .fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.colors.accent).layoutWeight(1)
-          .onClick(() => {
-            if (this.listening < 0) this.collapsed = this.collapsed.includes(index) ?
-              this.collapsed.filter((i: number) => i !== index) : this.collapsed.concat(index)
-          })
-        Button('＋ 图片').fontSize(14).height(34).fontColor(this.colors.accent).backgroundColor(this.colors.soft)
-          .enabled(this.listening < 0).onClick(() => { this.addPhotos(index) })
-        Button(this.listening === index ? (this.finishing ? '转写中' : '结束') : '语音输入')
-          .fontSize(14).height(34).fontColor(this.listening === index ? this.colors.onAccent : this.colors.accent)
-          .backgroundColor(this.listening === index ? this.colors.accent : this.colors.soft)
-          .enabled(!this.finishing && (this.listening < 0 || this.listening === index))
-          .onClick(() => { this.dictate(index) })
-      }.width('100%')
-      if (!this.collapsed.includes(index)) {
-        this.sectionBody(index)
-      }
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(14)
-      .backgroundColor(this.colors.dark ? this.colors.paper : this.format.paper).borderRadius(18)
-  }
-
-  @Builder
-  sectionBody(index: number) {
-    if (this.listening === index) {
-      Row({ space: 8 }) {
-        Text(this.preview).fontColor(this.colors.accent).fontSize(14).maxLines(3).layoutWeight(1)
-        Button('取消').fontSize(14).backgroundColor(this.colors.soft).fontColor(this.colors.accent)
-          .onClick(() => { this.cancelSpeech() })
-      }.width('100%')
-    }
-    if (index === 0 && !this.entry.manualPlan && this.entry.fields[0].length > 0) {
-      Text('来自前一天的改进，编辑后独立保存').fontSize(13).fontColor(this.colors.muted)
-    }
-    TextArea({ text: this.entry.fields[index], placeholder: HINTS[index] })
-      .width('100%').constraintSize({ minHeight: '88vp', maxHeight: '440vp' })
-      .onFocus(() => { this.focused = true }).onBlur(() => { this.focused = false })
-      .padding(0).backgroundColor(Color.Transparent)
-      .fontSize(this.format.size).fontColor(this.colors.ink).placeholderColor(this.colors.muted)
-      .lineHeight(Math.round(this.format.size * this.format.spacing) + 'fp')
-      .fontWeight(this.format.bold ? FontWeight.Bold : FontWeight.Normal)
-      .onChange((value: string) => { this.change(index, value) })
-    if (index < JOURNAL_INDEX) {
-      ForEach([this.entry.day], (day: string) => {
-        Checklist({ index: index, plan: this.entry.fields[0], improve: this.entry.fields[3],
-          change: (field: number, text: string) => { this.change(field, text) } })
-      }, (day: string) => day)
-    }
-    if (this.entry.photos.length > 0) {
-      this.attachments(index)
-    }
+  sections() {
+    ForEach([JOURNAL_INDEX, 0, 1, 2, 3], (index: number) => {
+      DiarySection({
+        day: this.entry.day, index: index, text: this.entry.fields[index], hint: this.hints[index],
+        plan: this.entry.fields[0], improve: this.entry.fields[3], photos: this.entry.photos,
+        manualPlan: this.entry.manualPlan, format: this.format, collapsed: this.collapsed.includes(index),
+        listening: this.listening, finishing: this.finishing, preview: this.preview,
+        change: (i: number, text: string) => { this.change(i, text) },
+        toggle: () => {
+          this.collapsed = this.collapsed.includes(index) ?
+            this.collapsed.filter((i: number) => i !== index) : this.collapsed.concat(index)
+        },
+        onFocus: (focused: boolean) => { this.focused = focused },
+        addPhotos: (i: number) => { this.addPhotos(i) },
+        onPhoto: (name: string) => { this.expanded = name },
+        dictate: (i: number) => { this.dictate(i) },
+        cancelSpeech: () => { this.cancelSpeech() }
+      })
+    }, (index: number) => this.entry.day + '-' + index)
   }
 
   @Builder
   settings() {
     Column({ space: 14 }) {
       Text('设置与数据').fontColor(this.colors.ink).fontSize(22)
+      Button('日记模板与每日提醒').onClick(() => { this.panel = 'prompts' })
+      Button('相册与存储').onClick(() => { this.panel = 'album' })
+      Button('应用锁').onClick(() => { this.panel = 'lock' })
       Button('字号、排版与主题').onClick(() => { this.panel = 'format' })
       Button('导出 ZIP、备份与导入').onClick(() => { this.panel = 'backup' })
       Button('历史版本与回收站').onClick(() => { this.panel = 'history' })
@@ -534,7 +500,14 @@ struct DiaryPage {
 
   build() {
     Column() {
-      if (this.privateOpen) {
+      if (!this.ready) {
+        Text(this.status).fontColor(this.colors.ink)
+        if (!this.busy) {
+          Button('重试').onClick(() => { this.start() })
+        }
+      } else if (!this.appUnlocked) {
+        AppLockPanel()
+      } else if (this.privateOpen) {
         PrivateDiaryPanel({ day: this.entry.day, onExit: (message: string) => {
           this.privateOpen = false
           if (message) this.notify(message)
@@ -551,6 +524,19 @@ struct DiaryPage {
               .catch(() => { this.notify('无法打开笔记') })
           }
         }).layoutWeight(1)
+      } else if (this.panel === 'lock') {
+        Scroll() {
+          Column({ space: 12 }) {
+            Button('返回设置').onClick(() => { this.panel = 'settings' })
+            AppLockPanel({ settings: true })
+          }.width('100%')
+        }
+      } else if (this.panel === 'prompts') {
+        DiaryPreferences({ hints: this.hints.slice(), onBack: () => { this.panel = 'settings' },
+          onUpdate: (hints: string[]) => { this.hints = hints } })
+      } else if (this.panel === 'album') {
+        AlbumPanel({ onBack: () => { this.panel = 'settings' }, onBusy: (busy: boolean) => { this.busy = busy },
+          onDay: (day: string) => { this.panel = ''; this.selectDay(day) } })
       } else if (this.panel === 'backup') {
         BackupPanel({ day: this.entry.day, store: this.store, format: this.format, flush: () => this.flush(),
           onBusy: (busy: boolean) => { this.busy = busy },
@@ -563,7 +549,7 @@ struct DiaryPage {
       } else if (this.panel === 'history') {
         HistoryPanel({ day: this.entry.day, onBack: () => { this.panel = 'settings' },
           onBusy: (busy: boolean) => { this.busy = busy },
-          onChange: (day: string) => { this.panel = ''; this.selectDay(day) }
+          onChange: (day: string) => { this.panel = ''; queueBackup(); this.selectDay(day) }
         }).layoutWeight(1)
       } else if (this.panel === 'format') {
         Scroll() {
@@ -583,119 +569,45 @@ struct DiaryPage {
   @Builder
   diaryPanel() {
     Column({ space: 12 }) {
-      Row() {
-        Column({ space: 2 }) {
-          Text('PDCA 日记').fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.colors.ink)
-          Text(this.status).fontSize(12).fontColor(this.colors.muted).maxLines(2)
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (this.ready && !this.editingWeather) {
-          Button('搜索').fontSize(14).padding({ left: 10, right: 10 })
-            .backgroundColor(this.colors.soft).fontColor(this.colors.accent).enabled(!this.busy && this.listening < 0)
-            .onClick(() => { this.navigate('search') })
-          Button('设置').fontSize(14).padding({ left: 10, right: 10 }).margin({ left: 6 })
-            .backgroundColor(this.colors.soft).fontColor(this.colors.accent).enabled(!this.busy && this.listening < 0)
-            .onClick(() => { this.navigate('settings') })
-        }
-        Button(this.ready ? '保存' : '重试').fontSize(14).padding({ left: 12, right: 12 })
-          .backgroundColor(this.colors.accent).fontColor(this.colors.onAccent).margin({ left: 8 })
-          .enabled(!this.busy && !this.editingWeather)
-          .onClick(() => {
-            if (this.ready) this.flush()
-            else this.start()
-          })
-      }.width('100%')
-      if (this.ready) {
-        if (this.pending) {
-          Row({ space: 8 }) {
-            Text('已跨日').fontColor(this.colors.ink)
-            Button('继续补写').onClick(() => { this.following = false; this.pending = false })
-            Button('切到今天').onClick(() => { this.selectDay(this.today) })
-          }.enabled(!this.busy && this.listening < 0 && !this.editingWeather)
-        }
-        Row({ space: 10 }) {
-          Text(this.entry.day + '  ▾').fontSize(18).fontWeight(FontWeight.Medium).fontColor(this.colors.ink)
-            .layoutWeight(1).onClick(() => { this.pickDay() })
-          Button('补写').backgroundColor(this.colors.soft).fontColor(this.colors.ink).onClick(() => { this.pickDay() })
-          Button('今天').backgroundColor(this.colors.soft).fontColor(this.colors.ink)
-            .onClick(() => { this.selectDay(dayKey(new Date())) })
-        }.width('100%').enabled(!this.busy && this.listening < 0 && !this.editingWeather)
-          .gesture(PanGesture({ direction: PanDirection.Horizontal, distance: 45 })
-            .onActionEnd((event: GestureEvent) => {
-              const date = localDay(this.entry.day)
-              date.setDate(date.getDate() + (event.offsetX < 0 ? 1 : -1))
-              if (date.getFullYear() >= 1900) this.selectDay(dayKey(date))
-            }))
-        Column({ space: 4 }) {
-          if (this.placeHint) {
-            Text(this.placeHint).fontSize(14).fontColor(this.colors.ink)
-          }
-          Row({ space: 6 }) {
-            Text(this.weatherHint).fontSize(14).fontColor(this.colors.accent).layoutWeight(1)
-              .onClick(() => {
-                if (!this.busy && this.entry.day === dayKey(new Date())) this.fetchWeather()
-              })
-            Button('手动补录').fontSize(13).height(32).fontColor(this.colors.accent).backgroundColor(this.colors.soft)
-              .enabled(!this.busy && this.listening < 0 && !this.editingWeather)
-              .onClick(() => { this.editingWeather = true; this.scroller.scrollTo({ xOffset: 0, yOffset: 0 }) })
-          }.width('100%')
-          if (this.entry.day === this.today) {
-            Text(this.scheduleHint).fontSize(12).fontColor(this.colors.muted)
+      DiaryHeader({ day: this.entry.day, today: this.today, status: this.status,
+        pending: this.pending, busy: this.busy, editingWeather: this.editingWeather, listening: this.listening,
+        weatherHint: this.weatherHint, placeHint: this.placeHint, scheduleHint: this.scheduleHint,
+        navigate: (target: string) => { this.navigate(target) }, flush: () => { this.flush() },
+        editWeather: () => { this.editingWeather = true; this.scroller.scrollTo({ xOffset: 0, yOffset: 0 }) },
+        fetchWeather: () => { this.fetchWeather() }, stay: () => { this.following = false; this.pending = false },
+        selectDay: (day: string) => { this.selectDay(day) }, pickDay: () => { this.pickDay() }
+      })
+      Scroll(this.scroller) {
+        Column({ space: 12 }) {
+          if (this.editingWeather) {
+            WeatherEditor({ day: this.entry.day, observation: this.observation,
+              onSave: (item: DailyWeather) => { this.saveWeather(item) },
+              onCancel: () => { this.editingWeather = false } })
+          } else {
+            DailyScore({ score: this.entry.score, scored: this.entry.scored, paper: this.format.paper,
+              onPrivate: () => { this.navigate('private') },
+              changeScore: (value: number) => { this.changeScore(value) },
+              clearScore: () => {
+                this.entry.scored = false
+                this.entry.score = 0
+                this.scheduleSave()
+              } })
+            TaskProgress({ plan: this.entry.fields[0] })
+            ForEach([this.entry.day], (day: string) => {
+              DiaryMeta({ onFocus: (value: boolean) => { this.focused = value }, mood: this.entry.mood, tags: this.entry.tags, favorite: this.entry.favorite,
+                words: diaryWords(this.entry.fields),
+                onMood: (mood: string) => { this.entry.mood = mood; this.scheduleSave() },
+                onTags: (tags: string[]) => { this.entry.tags = tags; this.scheduleSave() },
+                onFavorite: () => { this.entry.favorite = !this.entry.favorite; this.scheduleSave() } })
+            }, (day: string) => day)
+            this.sections()
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
-        Scroll(this.scroller) {
-          Column({ space: 12 }) {
-            if (this.editingWeather) {
-              WeatherEditor({ day: this.entry.day, observation: this.observation,
-                onSave: (item: DailyWeather) => { this.saveWeather(item) },
-                onCancel: () => { this.editingWeather = false } })
-            } else {
-              Row({ space: 6 }) {
-                Text('每日分数').fontWeight(FontWeight.Medium).fontColor(this.colors.ink).fontSize(15).height(40)
-                  .gesture(TapGesture({ count: 3 }).onAction(() => { this.navigate('private') }))
-                Button('−').width(34).height(34).padding(0).fontSize(20).backgroundColor(this.colors.soft).fontColor(this.colors.accent)
-                  .accessibilityText('减一分').enabled(this.entry.score > 0)
-                  .onClick(() => { this.changeScore(this.entry.score - 1) })
-                Slider({ value: this.entry.score, min: 0, max: MAX_SCORE, step: 1 })
-                  .layoutWeight(1).selectedColor(this.colors.accent).trackColor(this.colors.soft)
-                  .accessibilityText('每日分数').onChange((value: number) => { this.changeScore(value) })
-                Button('＋').width(34).height(34).padding(0).fontSize(18).backgroundColor(this.colors.soft).fontColor(this.colors.accent)
-                  .accessibilityText('加一分').enabled(this.entry.score < MAX_SCORE)
-                  .onClick(() => { this.changeScore(this.entry.score + 1) })
-                Text(this.entry.score + ' 分').width(49).textAlign(TextAlign.End)
-                  .fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.colors.accent).height(40)
-                  .gesture(TapGesture({ count: 3 }).onAction(() => { this.navigate('private') }))
-              }.width('100%').padding(12).backgroundColor(this.colors.dark ? this.colors.paper : this.format.paper).borderRadius(18)
-              Text(this.entry.scored ? '已评分 · 撤销评分' : '尚未评分 · 记 0 分').fontSize(13).fontColor(this.colors.accent)
-                .onClick(() => {
-                  if (this.entry.scored) {
-                    this.entry.scored = false
-                    this.entry.score = 0
-                    this.scheduleSave()
-                  } else this.changeScore(0)
-                })
-              this.section(JOURNAL_INDEX)
-              this.section(0)
-              this.section(1)
-              this.section(2)
-              this.section(3)
-            }
-          }.width('100%').alignItems(HorizontalAlign.Start)
-        }.layoutWeight(1).enabled(!this.busy)
-        if (!this.editingWeather) {
-          Row({ space: 6 }) {
-            Text('日记').textAlign(TextAlign.Center).layoutWeight(1).fontWeight(FontWeight.Bold).fontColor(this.colors.accent)
-            this.destination('日历', 'calendar')
-            this.destination('统计', 'stats')
-            this.destination('笔记本', 'books')
-          }.width('100%').enabled(!this.busy && this.listening < 0)
-        }
+      }.layoutWeight(1).enabled(!this.busy)
+      if (!this.editingWeather) {
+        DiaryNavigation({ navigate: (target: string) => { this.navigate(target) } })
+          .enabled(!this.busy && this.listening < 0)
       }
     }.width('100%').height('100%')
-  }
-
-  @Builder
-  destination(label: string, target: string) {
-    Button(label).layoutWeight(1).padding(0).fontSize(15).backgroundColor(this.colors.soft).fontColor(this.colors.ink)
-      .onClick(() => { this.navigate(target) })
   }
 }

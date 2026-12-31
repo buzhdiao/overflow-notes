@@ -1,3 +1,4 @@
+import { writeBlock } from '../common/BlockIO'
 import { fileIo } from '@kit.CoreFileKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { util } from '@kit.ArkTS'
@@ -19,13 +20,7 @@ export class ArchiveOutput {
   async write(data: Uint8Array): Promise<void> {
     if (!data.length) return
     await this.hash.update({ data: data })
-    let offset = 0
-    while (offset < data.length) {
-      const count = await fileIo.write(this.fd, data.buffer.slice(data.byteOffset + offset,
-        data.byteOffset + data.length))
-      if (count <= 0) throw new Error('Incomplete write')
-      offset += count
-    }
+    await writeBlock(this.fd, data)
     this.length += data.length
   }
 

@@ -1,3 +1,4 @@
+import { readBlock } from './BlockIO'
 import { fileIo } from '@kit.CoreFileKit'
 import { photoAccessHelper } from '@kit.MediaLibraryKit'
 import { util } from '@kit.ArkTS'
@@ -11,10 +12,15 @@ export async function photoBlocks(name: string, consume: (bytes: Uint8Array) => 
   const rows = await DatabaseHelper.getInstance().getStore().querySql(
     'SELECT part, data FROM diary_images WHERE name = ? ORDER BY part', [name])
   let count = 0
+  let previous = BLOCK_SIZE
   try {
     while (rows.goToNextRow()) {
-      if (rows.getLong(0) !== count) throw new Error('Incomplete photo')
-      await consume(rows.getBlob(1))
+      const bytes = rows.getBlob(1)
+      if (rows.getLong(0) !== count || previous !== BLOCK_SIZE || !bytes.length || bytes.length > BLOCK_SIZE) {
+        throw new Error('Incomplete photo')
+      }
+      previous = bytes.length
+      await consume(bytes)
       count++
     }
     return count
@@ -55,9 +61,7 @@ async function importPhoto(uri: string, name: string, verify: boolean): Promise<
     const length = (await fileIo.stat(file.fd)).size
     if (length <= 0) throw new Error('Empty photo')
     for (let offset = 0; offset < length; offset += BLOCK_SIZE) {
-      const data = new ArrayBuffer(Math.min(length - offset, BLOCK_SIZE))
-      if (await fileIo.read(file.fd, data) !== data.byteLength) throw new Error('Incomplete read')
-      const bytes = new Uint8Array(data)
+      const bytes = await readBlock(file.fd, Math.min(length - offset, BLOCK_SIZE))
       const part = offset / BLOCK_SIZE
       await db.executeSql('INSERT OR REPLACE INTO diary_images(name, part, data) VALUES (?, ?, ?)',
         [name, part, bytes])
@@ -74,6 +78,9 @@ async function importPhoto(uri: string, name: string, verify: boolean): Promise<
           check.close()
         }
       }
+    }
+    if (verify) {
+      await db.executeSql('DELETE FROM diary_images WHERE name=? AND part>=?', [name, Math.ceil(length / BLOCK_SIZE)])
     }
   } finally {
     await fileIo.close(file)

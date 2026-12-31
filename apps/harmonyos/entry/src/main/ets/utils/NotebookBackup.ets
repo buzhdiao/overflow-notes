@@ -1,7 +1,13 @@
 import { DiaryMerge } from './DiaryMerge'
 import { DatabaseHelper } from '../database/DatabaseHelper'
-import { NotebookStore, Notebook } from '../database/NotebookStore'
 import { BackupStream } from './BackupStream'
+
+interface StoredBook {
+  id: string
+  name: string
+  salt: string
+  proof: string
+}
 
 interface StoredNote {
   id: string
@@ -27,11 +33,9 @@ export async function writeNotebooks(stream: BackupStream): Promise<void> {
       const id = rows.getString(0)
       if (id !== last) {
         if (last) await stream.writeText('NEXT')
-        const book = new Notebook()
-        book.id = id
-        book.name = rows.getString(1)
-        book.salt = rows.getString(2)
-        book.proof = rows.getString(3)
+        const book: StoredBook = {
+          id: id, name: rows.getString(1), salt: rows.getString(2), proof: rows.getString(3)
+        }
         await stream.writeText(JSON.stringify(book))
         last = id
       }
@@ -50,12 +54,23 @@ export async function writeNotebooks(stream: BackupStream): Promise<void> {
 
 export async function restoreNotebooks(stream: BackupStream, merge: DiaryMerge): Promise<number> {
   const tx = merge.transaction()
-  const existing = await new NotebookStore().books()
+  const existing = new Map<string, StoredBook>()
+  const rows = await DatabaseHelper.getInstance().getStore().querySql('SELECT id,name,salt,proof FROM notebooks')
+  try {
+    while (rows.goToNextRow()) {
+      const book: StoredBook = {
+        id: rows.getString(0), name: rows.getString(1), salt: rows.getString(2), proof: rows.getString(3)
+      }
+      existing.set(book.id, book)
+    }
+  } finally {
+    rows.close()
+  }
   let count = 0
   let text = await stream.readText()
   while (text !== 'END') {
-    const book = JSON.parse(text) as Notebook
-    const local = existing.find((item: Notebook) => item.id === book.id)
+    const book = JSON.parse(text) as StoredBook
+    const local = existing.get(book.id)
     if (typeof book.name !== 'string' || !book.name || typeof book.id !== 'string' || !book.id ||
       typeof book.salt !== 'string' || typeof book.proof !== 'string' ||
       (!!book.salt !== !!book.proof)) throw new Error('Invalid notebook')
@@ -66,7 +81,7 @@ export async function restoreNotebooks(stream: BackupStream, merge: DiaryMerge):
     }
     if (!local) {
       await tx.execute('INSERT INTO notebooks VALUES (?, ?, ?, ?)', [book.id, book.name, book.salt, book.proof])
-      existing.push(book)
+      existing.set(book.id, book)
     }
     text = await stream.readText()
     while (text !== 'NEXT') {
