@@ -1,3 +1,4 @@
+import { ArchiveOutput } from './ArchiveOutput'
 import { deriveKey, cryptRecord } from '../common/PasswordCrypto'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { fileIo } from '@kit.CoreFileKit'
@@ -22,18 +23,10 @@ export async function readExact(fd: number, length: number): Promise<Uint8Array>
   return bytes
 }
 
-async function writeAll(fd: number, bytes: Uint8Array): Promise<void> {
-  let offset = 0
-  while (offset < bytes.length) {
-    const count = await fileIo.write(fd, bytes.buffer.slice(bytes.byteOffset + offset, bytes.byteOffset + bytes.length))
-    if (count <= 0) throw new Error('Incomplete write')
-    offset += count
-  }
-}
-
 export class BackupStream {
   private fd: number
   private key: cryptoFramework.SymKey
+  private output?: ArchiveOutput
   private counter: number = 0
 
   private constructor(fd: number, key: cryptoFramework.SymKey) {
@@ -41,19 +34,23 @@ export class BackupStream {
     this.key = key
   }
 
-  static async open(fd: number, password: string, writing: boolean): Promise<BackupStream> {
+  static async open(fd: number, password: string, writing: boolean,
+    output?: ArchiveOutput): Promise<BackupStream> {
     if (!password) throw new Error('Missing password')
     let salt: Uint8Array
     if (writing) {
       salt = (await cryptoFramework.createRandom().generateRandom(32)).data
-      await writeAll(fd, MAGIC)
-      await writeAll(fd, salt)
+      if (!output) output = new ArchiveOutput(fd)
+      await output.write(MAGIC)
+      await output.write(salt)
     } else {
       const version = await readExact(fd, MAGIC.length)
       if (version.join(',') !== MAGIC.join(',')) throw new Error('Unsupported backup')
       salt = await readExact(fd, 32)
     }
-    return new BackupStream(fd, await deriveKey(password, salt))
+    const stream = new BackupStream(fd, await deriveKey(password, salt))
+    stream.output = output
+    return stream
   }
 
   private async transform(data: Uint8Array, writing: boolean): Promise<Uint8Array> {
@@ -68,8 +65,9 @@ export class BackupStream {
     const encrypted = await this.transform(data, true)
     const size = new Uint8Array(4)
     new DataView(size.buffer).setUint32(0, encrypted.length)
-    await writeAll(this.fd, size)
-    await writeAll(this.fd, encrypted)
+    if (!this.output) throw new Error('Read-only stream')
+    await this.output.write(size)
+    await this.output.write(encrypted)
   }
 
   async read(): Promise<Uint8Array> {

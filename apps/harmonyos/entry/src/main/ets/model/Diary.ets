@@ -25,6 +25,7 @@ export function previousDay(key: string): string {
 export class Diary {
   day: string
   fields: string[] = ['', '', '', '', '']
+  scored: boolean = false
   score: number = 0
   manualPlan: boolean = false
   photos: string[] = []
@@ -41,7 +42,7 @@ export class Diary {
   }
 
   hasContent(): boolean {
-    return this.score !== 0 || this.photos.length > 0 || this.fields.some((value: string) => value.trim().length > 0)
+    return this.scored || this.score !== 0 || this.photos.length > 0 || this.fields.some((value: string) => value.trim().length > 0)
   }
 }
 

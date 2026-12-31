@@ -1,9 +1,16 @@
-﻿import { AbilityConstant, UIAbility, Want } from "@kit.AbilityKit"
+﻿import { Configuration, ConfigurationConstant, AbilityConstant, UIAbility, Want } from "@kit.AbilityKit"
+import { DiaryPalette } from "../model/DiaryPalette"
 import { window } from "@kit.ArkUI"
 import { ThemeManager } from "../common/ThemeManager"
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+  }
+
+  onConfigurationUpdate(config: Configuration): void {
+    if (config.colorMode !== undefined) {
+      DiaryPalette.refresh(this.context, config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK)
+    }
   }
 
   onDestroy(): void {
@@ -12,6 +19,7 @@ export default class EntryAbility extends UIAbility {
   async onWindowStageCreate(windowStage: window.WindowStage): Promise<void> {
     // 初始化主题系统（注入AppStorage）
     await ThemeManager.init(this.context)
+    DiaryPalette.refresh(this.context, this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK)
 
     windowStage.loadContent("pages/DiaryPage", (err) => {
       if (err.code) {
@@ -21,13 +29,15 @@ export default class EntryAbility extends UIAbility {
     })
 
     windowStage.getMainWindow().then((win: window.Window) => {
-      // 状态栏透明 + 深色图标
-      win.setWindowSystemBarProperties({
-        statusBarColor: "#00000000",
-        navigationBarColor: "#00000000",
-        statusBarContentColor: "#203F36",
-        navigationBarContentColor: "#203F36"
-      })
+      const updateBars = (): void => {
+        const palette = AppStorage.get<DiaryPalette>('diaryPalette') ?? new DiaryPalette()
+        win.setWindowSystemBarProperties({
+          statusBarColor: palette.bg, navigationBarColor: palette.bg,
+          statusBarContentColor: palette.ink, navigationBarContentColor: palette.ink
+        }).catch(() => { console.warn('System bars unavailable') })
+      }
+      this.context.eventHub.on('diaryAppearance', updateBars)
+      updateBars()
 
       const uiContext = win.getUIContext()
 
@@ -49,6 +59,7 @@ export default class EntryAbility extends UIAbility {
   }
 
   onWindowStageDestroy(): void {
+    this.context.eventHub.off('diaryAppearance')
   }
 
   onForeground(): void {

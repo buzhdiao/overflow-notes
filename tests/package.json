@@ -1,0 +1,12 @@
+{
+  "name": "pdca-local-regression",
+  "private": true,
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "test": "node runtime.cjs && node diary.cjs && node insights.cjs && node insights-panel.cjs && node archive.cjs && node secure.cjs"
+  },
+  "devDependencies": {
+    "fflate": "0.8.2",
+    "typescript": "5.8.3"
+  }
+}

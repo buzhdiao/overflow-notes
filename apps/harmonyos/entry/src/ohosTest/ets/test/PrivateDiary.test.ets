@@ -50,6 +50,41 @@ export default function privateDiaryTest() {
         await next.close()
         expect(await other.needsPasswordSetup()).assertFalse()
         expect(await other.unlock(password, false)).assertEqual('')
+        await other.save('第二天')
+        const fresh = util.generateRandomUUID()
+        await other.changePassword(password, fresh)
+        const rotated = new PrivateDiary(day, db)
+        try {
+          denied = false
+          try {
+            await rotated.unlock(password, false)
+          } catch (_) {
+            denied = true
+          }
+          expect(denied).assertTrue()
+          expect(await rotated.unlock(fresh, false)).assertEqual(text)
+          await db.executeSql(`CREATE TRIGGER broken BEFORE INSERT ON private_diary
+            BEGIN SELECT RAISE(ABORT, 'write failed'); END`)
+          denied = false
+          try {
+            await rotated.save('重试草稿')
+          } catch (_) {
+            denied = true
+          }
+          expect(denied).assertTrue()
+          await db.executeSql('DROP TRIGGER broken')
+        } finally {
+          await rotated.close().catch(() => {})
+        }
+        const recovered = new PrivateDiary(day, db)
+        try {
+          expect(await recovered.unlock(fresh, false)).assertEqual('重试草稿')
+          expect(recovered.recovered).assertTrue()
+          await recovered.save('重试草稿')
+          expect(recovered.recovered).assertFalse()
+        } finally {
+          await recovered.close()
+        }
       } finally {
         await first.close()
         await next.close()

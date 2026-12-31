@@ -49,6 +49,41 @@ export default function notebookTest() {
         expect(opened.length).assertEqual(1)
         expect(opened[0].title).assertEqual(note.title)
         expect(opened[0].content).assertEqual(note.content)
+        note.content = '修改后的正文'
+        await store.save(note)
+        expect((await store.notes(false, note.id))[0].content).assertEqual('正文')
+        await store.remove(note.id)
+        expect((await store.notes()).length).assertEqual(0)
+        expect((await store.notes(true))[0].content).assertEqual(note.content)
+        const fresh = util.generateRandomUUID()
+        denied = false
+        try {
+          await store.changePassword(book, password + 'x', fresh)
+        } catch (_) {
+          denied = true
+        }
+        expect(denied).assertTrue()
+        await store.changePassword(book, password, fresh)
+        const updated = (await store.books())[1]
+        await store.unlock(updated, fresh)
+        await store.restore(note.id)
+        expect((await store.notes())[0].content).assertEqual(note.content)
+        expect((await store.notes(false, note.id))[0].content).assertEqual('正文')
+        await store.remove(note.id)
+        await db.executeSql('UPDATE notes SET deleted_at=1 WHERE note_uuid=?', [note.id])
+        expect((await store.notes(true)).length).assertEqual(0)
+        expect((await store.notes(false, note.id)).length).assertEqual(0)
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try { await store.unlock(updated, password) } catch (_) {}
+        }
+        expect(await store.retry(updated) > 0).assertTrue()
+        denied = false
+        try {
+          await store.unlock(updated, fresh)
+        } catch (_) {
+          denied = true
+        }
+        expect(denied).assertTrue()
       } finally {
         store.lock()
         await db.close()

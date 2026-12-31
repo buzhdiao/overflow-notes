@@ -7,37 +7,6 @@ export class DiaryStore {
 
   async open(context: Context): Promise<void> {
     await this.db.initialize(context)
-    await this.db.getStore().executeSql(`CREATE TABLE IF NOT EXISTS diary (
-      day TEXT PRIMARY KEY, plan TEXT NOT NULL, action TEXT NOT NULL,
-      review TEXT NOT NULL, improve TEXT NOT NULL, weather TEXT NOT NULL,
-      photos TEXT NOT NULL DEFAULT '[]', manual_plan INTEGER NOT NULL DEFAULT 0,
-      journal TEXT NOT NULL DEFAULT '', score INTEGER NOT NULL DEFAULT 0)`)
-    const columns = await this.db.getStore().querySql('PRAGMA table_info(diary)')
-    const names: string[] = []
-    try {
-      while (columns.goToNextRow()) {
-        names.push(columns.getString(1))
-      }
-    } finally {
-      columns.close()
-    }
-    if (!names.includes('photos')) {
-      await this.db.getStore().executeSql("ALTER TABLE diary ADD COLUMN photos TEXT NOT NULL DEFAULT '[]'")
-    }
-    if (!names.includes('manual_plan')) {
-      await this.db.getStore().executeSql('ALTER TABLE diary ADD COLUMN manual_plan INTEGER NOT NULL DEFAULT 0')
-    }
-    if (!names.includes('journal')) {
-      await this.db.getStore().executeSql("ALTER TABLE diary ADD COLUMN journal TEXT NOT NULL DEFAULT ''")
-    }
-    if (!names.includes('score')) {
-      await this.db.getStore().executeSql('ALTER TABLE diary ADD COLUMN score INTEGER NOT NULL DEFAULT 0')
-    }
-    await this.db.getStore().executeSql(`CREATE TABLE IF NOT EXISTS daily_weather (
-      day TEXT PRIMARY KEY, captured INTEGER NOT NULL, latitude REAL,
-      longitude REAL, place TEXT NOT NULL, summary TEXT NOT NULL, source TEXT NOT NULL)`)
-    await this.db.getStore().executeSql(
-      'CREATE TABLE IF NOT EXISTS diary_schedule (id INTEGER PRIMARY KEY, last_day TEXT NOT NULL)')
   }
 
   async ensureDay(day: string): Promise<void> {
@@ -103,13 +72,14 @@ export class DiaryStore {
     const entry = new Diary(day)
     const rows = await this.db.getStore().querySql(
       `SELECT d.plan, d.action, d.review, d.improve, d.journal, d.weather, d.photos,
-        d.manual_plan, COALESCE(prev.improve, '') AS previous_action, d.score
+        d.manual_plan, COALESCE(prev.improve, '') AS previous_action, d.score, d.is_scored
        FROM diary d LEFT JOIN diary prev ON prev.day = ? WHERE d.day = ?`, [previousDay(day), day])
     try {
       if (rows.goToFirstRow()) {
         entry.loadPlan(rows.getString(0), rows.getLong(7) === 1, rows.getString(8))
         for (let i = 1; i < entry.fields.length; i++) entry.fields[i] = rows.getString(i)
         entry.score = rows.getLong(9)
+        entry.scored = rows.getLong(10) === 1
         entry.weather = rows.getString(5)
         entry.photos = JSON.parse(rows.getString(6)) as string[]
       }
@@ -125,7 +95,7 @@ export class DiaryStore {
       day: entry.day, plan: entry.manualPlan ? entry.fields[0] : '', action: entry.fields[1],
       review: entry.fields[2], improve: entry.fields[3], weather: entry.weather,
       photos: JSON.stringify(entry.photos), manual_plan: entry.manualPlan ? 1 : 0,
-      journal: entry.fields[JOURNAL_INDEX], score: entry.score
+      journal: entry.fields[JOURNAL_INDEX], score: entry.score, is_scored: entry.scored || entry.score !== 0 ? 1 : 0
     }
     await this.db.getStore().insert('diary', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE)
   }
@@ -142,13 +112,13 @@ export class DiaryStore {
     }
   }
 
-  async recent(): Promise<string[]> {
-    const days: string[] = []
+  async recentPlaces(): Promise<string[]> {
     const rows = await this.db.getStore().querySql(
-      'SELECT day FROM diary WHERE day <= ? ORDER BY day DESC LIMIT 14', [dayKey(new Date())])
+      "SELECT place FROM daily_weather WHERE place <> '' GROUP BY place ORDER BY MAX(captured) DESC LIMIT 5")
+    const places: string[] = []
     try {
-      while (rows.goToNextRow()) days.push(rows.getString(0))
-      return days
+      while (rows.goToNextRow()) places.push(rows.getString(0))
+      return places
     } finally {
       rows.close()
     }

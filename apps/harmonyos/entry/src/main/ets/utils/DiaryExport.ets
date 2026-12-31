@@ -1,7 +1,8 @@
 import { DiaryFormat } from '../model/DiaryFormat'
 import { Zip, ZipDeflate, FlateError } from 'fflate'
 import { common } from '@kit.AbilityKit'
-import { fileIo, picker } from '@kit.CoreFileKit'
+import { ArchiveOutput, archiveName, saveArchive } from './ArchiveOutput'
+import { picker } from '@kit.CoreFileKit'
 import { util } from '@kit.ArkTS'
 import { photoBlocks } from '../common/DiaryPhotos'
 import { clockText } from '../common/DiaryWeather'
@@ -40,7 +41,7 @@ function imageType(data: Uint8Array): string {
 }
 
 class DiaryWriter {
-  private fd: number
+  private output: ArchiveOutput
   private encoder: util.TextEncoder = new util.TextEncoder()
   private base64: util.Base64Helper = new util.Base64Helper()
   missing: number = 0
@@ -50,8 +51,8 @@ class DiaryWriter {
   private pending: Uint8Array[] = []
   private finished: boolean = false
 
-  constructor(fd: number) {
-    this.fd = fd
+  constructor(output: ArchiveOutput) {
+    this.output = output
     this.archive = new Zip((error: FlateError | null, chunk: Uint8Array, final: boolean) => {
       if (error) throw error
       this.pending.push(chunk)
@@ -62,15 +63,7 @@ class DiaryWriter {
 
   // 直接写用户选择的 ZIP，应用缓存中不创建明文 HTML 或图片。
   private async drain(): Promise<void> {
-    for (const bytes of this.pending) {
-      let offset = 0
-      while (offset < bytes.length) {
-        const count = await fileIo.write(this.fd, bytes.buffer.slice(bytes.byteOffset + offset,
-          bytes.byteOffset + bytes.byteLength))
-        if (count <= 0) throw new Error('Incomplete diary export')
-        offset += count
-      }
-    }
+    for (const bytes of this.pending) await this.output.write(bytes)
     this.pending = []
   }
 
@@ -105,7 +98,9 @@ class DiaryWriter {
 
   async article(entry: Diary, weather: DailyWeather | null): Promise<void> {
     await this.write('<article><h2>' + escapeDiary(entry.day) + '</h2><small>' +
-      escapeDiary(weatherLine(entry, weather)) + '</small><p>每日分数：' + entry.score + ' 分</p>')
+      escapeDiary(weatherLine(entry, weather)) + '</small>' +
+      (entry.scored && entry.score === 0 ? '<p data-scored="1">' : '<p>') +
+      '每日分数：' + (entry.scored || entry.score !== 0 ? entry.score + ' 分' : '未评分') + '</p>')
     for (const index of [JOURNAL_INDEX, 0, 1, 2, 3]) {
       const inherited = index === 0 && !entry.manualPlan && entry.fields[0].length > 0
       await this.write('<h3>' + DIARY_SECTIONS[index] + '</h3>' +
@@ -125,12 +120,12 @@ export async function exportDiary(context: common.UIAbilityContext, store: Diary
   if (days.length === 0) return '该范围没有日记'
   progress('选择保存位置')
   const options = new picker.DocumentSaveOptions()
-  options.newFileNames = ['PDCA日记-' + (prefix || '整本-' + dayKey(new Date())) + '.zip']
+  options.newFileNames = [archiveName('PDCA日记-' + (prefix || '整本-' + dayKey(new Date())), '.zip')]
   const uris = await new picker.DocumentViewPicker(context).save(options)
   if (!uris.length) return '已取消导出'
-  const target = await fileIo.open(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC)
-  try {
-    const writer = new DiaryWriter(target.fd)
+  let missing = 0
+  await saveArchive(uris[0], false, async (output: ArchiveOutput) => {
+    const writer = new DiaryWriter(output)
     const style = format.copy()
     const rule = ':root{--paper:' + style.paper + ';--size:' + style.size + 'px;--spacing:' +
       style.spacing + ';--weight:' + (style.bold ? '700' : '400') + '}'
@@ -142,11 +137,8 @@ export async function exportDiary(context: common.UIAbilityContext, store: Diary
     }
     await writer.write('</body></html>')
     await writer.finish()
-    return '已导出 ' + days.length + ' 天日记' + (writer.missing ? '，有 ' + writer.missing + ' 张图片不可用' : '')
-  } catch (error) {
-    try { await fileIo.truncate(target.fd, 0) } catch (_) { console.warn('Could not clear incomplete export') }
-    throw new Error(String(error))
-  } finally {
-    await fileIo.close(target)
-  }
+    missing = writer.missing
+    progress('正在校验 ZIP')
+  })
+  return '已导出 ' + days.length + ' 天日记' + (missing ? '，有 ' + missing + ' 张图片不可用' : '')
 }

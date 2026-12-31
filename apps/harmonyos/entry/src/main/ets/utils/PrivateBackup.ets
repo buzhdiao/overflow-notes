@@ -1,3 +1,4 @@
+import { dayKey, localDay } from '../model/Diary'
 import { relationalStore } from '@kit.ArkData'
 import { DatabaseHelper } from '../database/DatabaseHelper'
 import { BackupStream } from './BackupStream'
@@ -31,24 +32,33 @@ export async function writePrivate(stream: BackupStream): Promise<void> {
   }
 }
 
-export async function restorePrivate(stream: BackupStream, tx: relationalStore.Transaction): Promise<void> {
+export async function restorePrivate(stream: BackupStream, tx: relationalStore.Transaction,
+  skipConflicts: boolean): Promise<boolean> {
   const first = JSON.parse(await stream.readText()) as PrivateRecord
-  if (first.stamp !== 'key' || !first.salt || !first.encrypted) throw new Error('Invalid protected data')
+  if (first.stamp !== 'key' || typeof first.salt !== 'string' || !first.salt ||
+    typeof first.encrypted !== 'string' || !first.encrypted) throw new Error('Invalid protected data')
   const db = DatabaseHelper.getInstance().getStore()
+  let conflict = false
   const rows = await db.querySql("SELECT salt, encrypted FROM private_diary WHERE stamp='key'")
   try {
     if (rows.goToFirstRow() && (rows.getString(0) !== first.salt || rows.getString(1) !== first.encrypted)) {
-      throw new Error('Incompatible protected data')
+      if (!skipConflicts) throw new Error('Protected conflict')
+      conflict = true
     }
   } finally {
     rows.close()
   }
-  await tx.execute("INSERT OR IGNORE INTO private_diary VALUES ('key', ?, ?)", [first.salt, first.encrypted])
+  if (!conflict) await tx.execute("INSERT OR IGNORE INTO private_diary VALUES ('key', ?, ?)", [first.salt, first.encrypted])
+  let previous = ''
   let text = await stream.readText()
   while (text !== 'ENDPRIVATE') {
     const item = JSON.parse(text) as PrivateRecord
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(item.stamp) || !item.encrypted) throw new Error('Invalid protected entry')
-    await tx.execute("INSERT OR IGNORE INTO private_diary VALUES (?, '', ?)", [item.stamp, item.encrypted])
+    if (typeof item.stamp !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(item.stamp) ||
+      dayKey(localDay(item.stamp)) !== item.stamp || item.stamp <= previous ||
+      typeof item.encrypted !== 'string' || !item.encrypted) throw new Error('Invalid protected entry')
+    previous = item.stamp
+    if (!conflict) await tx.execute("INSERT OR IGNORE INTO private_diary VALUES (?, '', ?)", [item.stamp, item.encrypted])
     text = await stream.readText()
   }
+  return conflict
 }

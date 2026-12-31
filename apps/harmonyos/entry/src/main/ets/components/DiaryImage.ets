@@ -9,36 +9,41 @@ export struct DiaryImage {
   @State private failed: boolean = false
   private active: boolean = false
 
-  aboutToAppear(): void {
-    this.active = true
-    this.load()
-  }
+  private version: number = 0
 
   aboutToDisappear(): void {
+    this.unload()
+  }
+
+  private unload(): void {
+    this.version++
     this.active = false
     this.pixels?.release()
     this.pixels = undefined
   }
 
   private async load(): Promise<void> {
+    const version = ++this.version
+    this.active = true
+    this.failed = false
     try {
       const buffer = await photoBuffer(this.name)
-      if (!this.active) return
+      if (version !== this.version) return
       const source = image.createImageSource(buffer)
       try {
         const size = (await source.getImageInfo()).size
-        const scale = Math.min(1, 1024 / Math.max(size.width, size.height))
+        const scale = Math.min(1, (this.expanded ? 2048 : 256) / Math.max(size.width, size.height))
         const pixels = await source.createPixelMap({
           desiredSize: { width: Math.max(1, Math.round(size.width * scale)),
             height: Math.max(1, Math.round(size.height * scale)) }
         })
-        if (this.active) this.pixels = pixels
+        if (version === this.version) this.pixels = pixels
         else pixels.release()
       } finally {
         source.release()
       }
     } catch (_) {
-      this.failed = true
+      if (version === this.version) this.failed = true
     }
   }
 
@@ -49,6 +54,10 @@ export struct DiaryImage {
       } else {
         Text(this.failed ? '图片不可用' : '加载中…').fontSize(12)
       }
-    }.width('100%').height(this.expanded ? 300 : 84).borderRadius(10).clip(true)
+    }.width('100%').height(this.expanded ? '100%' : 84).borderRadius(10).clip(true)
+      .onVisibleAreaChange([0], (visible: boolean) => {
+        if (visible && !this.active) this.load()
+        else if (!visible) this.unload()
+      })
   }
 }

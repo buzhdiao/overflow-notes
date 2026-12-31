@@ -2,14 +2,16 @@ import { commonEventManager } from '@kit.BasicServicesKit'
 import { window } from '@kit.ArkUI'
 import { common } from '@kit.AbilityKit'
 
-// 每次三击都创建新守卫。退出时撤销订阅，并恢复窗口原有的隐私设置。
+// 同一窗口的退出和再次解锁按顺序切换，避免迟到的 stop 取消新会话的保护。
 export class PrivacyGuard {
+  private static switching: Promise<void> = Promise.resolve()
+  private static users: number = 0
+  private static restore?: window.Window
   private subscriber?: commonEventManager.CommonEventSubscriber
   private hidden: () => void
   private context: common.UIAbilityContext
-  private win?: window.Window
   private closed: boolean = false
-  private securing?: Promise<void>
+  private protectedWindow: boolean = false
 
   constructor(context: common.UIAbilityContext, hidden: () => void) {
     this.context = context
@@ -24,24 +26,35 @@ export class PrivacyGuard {
     commonEventManager.subscribe(subscriber, () => {
       if (!this.closed) this.hidden()
     })
-    const win = await window.getLastWindow(this.context)
-    if (this.closed || win.getWindowProperties().isPrivacyMode) return
-    this.win = win
-    this.securing = win.setWindowPrivacyMode(true)
-    await this.securing
+    const start = PrivacyGuard.switching.then(async () => {
+      if (this.closed) return
+      const win = await window.getLastWindow(this.context)
+      if (!win.getWindowProperties().isPrivacyMode) {
+        await win.setWindowPrivacyMode(true)
+        PrivacyGuard.restore = win
+      }
+      PrivacyGuard.users++
+      this.protectedWindow = true
+    })
+    PrivacyGuard.switching = start.catch(() => {})
+    await start
   }
 
   async stop(): Promise<void> {
+    if (this.closed) return
     this.closed = true
     this.context.eventHub.off('diaryBackground', this.hidden)
     if (this.subscriber) {
       try { commonEventManager.unsubscribe(this.subscriber) } catch (_) {}
     }
-    if (this.win) {
-      try {
-        await this.securing
-        await this.win.setWindowPrivacyMode(false)
-      } catch (_) {}
-    }
+    PrivacyGuard.switching = PrivacyGuard.switching.then(async () => {
+      if (!this.protectedWindow) return
+      PrivacyGuard.users--
+      if (!PrivacyGuard.users && PrivacyGuard.restore) {
+        await PrivacyGuard.restore.setWindowPrivacyMode(false)
+        PrivacyGuard.restore = undefined
+      }
+    }).catch(() => {})
+    await PrivacyGuard.switching
   }
 }

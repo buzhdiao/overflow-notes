@@ -1,3 +1,5 @@
+import { writeReviews, restoreReviews } from './ReviewBackup'
+import { archiveName, ArchiveOutput, saveArchive } from './ArchiveOutput'
 import { writePrivate, restorePrivate } from './PrivateBackup'
 import { writeNotebooks, restoreNotebooks } from './NotebookBackup'
 import { common } from '@kit.AbilityKit'
@@ -17,8 +19,13 @@ interface StoredDay {
 
 export async function writeBackup(fd: number, store: DiaryStore, password: string,
   progress: (message: string) => void): Promise<void> {
+  await writeArchive(new ArchiveOutput(fd), store, password, progress)
+}
+
+export async function writeArchive(output: ArchiveOutput, store: DiaryStore, password: string,
+  progress: (message: string) => void): Promise<void> {
   const days = await store.exportDays('')
-  const stream = await BackupStream.open(fd, password, true)
+  const stream = await BackupStream.open(output.fd, password, true, output)
   try {
     await stream.writeText(String(days.length))
     for (let i = 0; i < days.length; i++) {
@@ -37,6 +44,7 @@ export async function writeBackup(fd: number, store: DiaryStore, password: strin
         await stream.write(new Uint8Array([0]))
       }
     }
+    await writeReviews(stream)
     progress('正在备份笔记本')
     await writePrivate(stream)
     await writeNotebooks(stream)
@@ -50,8 +58,9 @@ async function readBackup(fd: number, merge: DiaryMerge, password: string,
   progress: (message: string) => void): Promise<void> {
   const stream = await BackupStream.open(fd, password, false)
   try {
-    const days = Number(await stream.readText())
-    if (!Number.isSafeInteger(days) || days < 1) throw new Error('Invalid record count')
+    const total = await stream.readText()
+    const days = Number(total)
+    if (!/^\d+$/.test(total) || !Number.isSafeInteger(days)) throw new Error('Invalid record count')
     for (let i = 0; i < days; i++) {
       progress('正在校验 ' + (i + 1) + '/' + days)
       const record = JSON.parse(await stream.readText()) as StoredDay
@@ -63,7 +72,7 @@ async function readBackup(fd: number, merge: DiaryMerge, password: string,
       if (!Array.isArray(names)) throw new Error('Invalid photo list')
       entry.photos = []
       for (const name of names) {
-        if (!/^[0-4]_/.test(name)) throw new Error('Invalid image section')
+        if (typeof name !== 'string' || !/^[0-4]_/.test(name)) throw new Error('Invalid image section')
         await merge.photo(Number(name[0]), entry.photos, async () => {
           const part = await stream.read()
           if (part.length === 1 && part[0] === 0) return new Uint8Array(0)
@@ -74,13 +83,17 @@ async function readBackup(fd: number, merge: DiaryMerge, password: string,
       await merge.finish(entry, record.observation)
     }
     let marker = await stream.readText()
+    if (marker === 'REVIEWS1') {
+      merge.reviewsRead = await restoreReviews(stream, merge.transaction())
+      marker = await stream.readText()
+    }
     if (marker === 'PRIVATE1') {
-      await restorePrivate(stream, merge.transaction())
+      if (await restorePrivate(stream, merge.transaction(), merge.skipConflicts)) merge.conflicts++
       marker = await stream.readText()
     }
     if (marker === 'BOOKS1') {
       progress('正在恢复笔记本')
-      merge.notesRead = await restoreNotebooks(stream, merge.transaction())
+      merge.notesRead = await restoreNotebooks(stream, merge)
     } else if (marker !== 'END') {
       throw new Error('Invalid notebook section')
     }
@@ -93,9 +106,9 @@ async function readBackup(fd: number, merge: DiaryMerge, password: string,
 }
 
 export async function mergeFile(fd: number, store: DiaryStore, zip: boolean, password: string,
-  progress: (message: string) => void): Promise<string> {
+  progress: (message: string) => void, skipConflicts: boolean = false): Promise<string> {
   const tx = await DatabaseHelper.getInstance().getStore().createTransaction()
-  const merge = new DiaryMerge(tx, store)
+  const merge = new DiaryMerge(tx, store, skipConflicts)
   try {
     if (zip) await importZip(fd, merge, progress)
     else await readBackup(fd, merge, password, progress)
@@ -105,28 +118,25 @@ export async function mergeFile(fd: number, store: DiaryStore, zip: boolean, pas
     throw new Error(String(error))
   }
   return '导入 ' + merge.imported + ' 天，保留本地 ' + merge.skipped + ' 天' +
+    (merge.conflicts ? '，跳过 ' + merge.conflicts + ' 个冲突加密区' : '') +
+    (merge.reviewsRead ? '，读取 ' + merge.reviewsRead + ' 篇复盘' : '') +
     (merge.notesRead ? '，读取 ' + merge.notesRead + ' 篇笔记' : '') +
     (merge.missing ? '，原包缺少 ' + merge.missing + ' 张图片' : '')
 }
 
 export async function transferDiary(context: common.UIAbilityContext, store: DiaryStore,
-  mode: string, password: string, progress: (message: string) => void): Promise<string> {
+  mode: string, password: string, progress: (message: string) => void, skipConflicts: boolean = false): Promise<string> {
   const dialog = new picker.DocumentViewPicker(context)
   if (mode === 'backup') {
     const options = new picker.DocumentSaveOptions()
-    options.newFileNames = ['PDCA备份-' + dayKey(new Date()) + '.pdca']
+    options.newFileNames = [archiveName('PDCA备份-' + dayKey(new Date()), '.pdca')]
     const paths = await dialog.save(options)
     if (!paths.length) return ''
-    const file = await fileIo.open(paths[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC)
-    try {
-      await writeBackup(file.fd, store, password, progress)
-      return '已保存加密备份'
-    } catch (error) {
-      try { await fileIo.truncate(file.fd, 0) } catch (_) {}
-      throw new Error(String(error))
-    } finally {
-      await fileIo.close(file)
-    }
+    await saveArchive(paths[0], false, async (output: ArchiveOutput) => {
+      await writeArchive(output, store, password, progress)
+      progress('正在校验备份')
+    })
+    return '已保存并校验加密备份'
   }
   const options = new picker.DocumentSelectOptions()
   options.maxSelectNumber = 1
@@ -135,7 +145,7 @@ export async function transferDiary(context: common.UIAbilityContext, store: Dia
   if (!paths.length) return ''
   const file = await fileIo.open(paths[0], fileIo.OpenMode.READ_ONLY)
   try {
-    return await mergeFile(file.fd, store, mode === 'zip', password, progress)
+    return await mergeFile(file.fd, store, mode === 'zip', password, progress, skipConflicts)
   } finally {
     await fileIo.close(file)
   }

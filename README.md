@@ -1,145 +1,50 @@
-# 溢出笔记 Overflow Notes
+# PDCA 日记
 
-> 29天，一人 + 两个AI，从立项到上架的鸿蒙原生笔记应用。
->
-> 🧠⚙️☕ AI溢出品牌首个落地产品。
+基于溢出笔记 Overflow Notes 改造的 HarmonyOS 日记应用。每天一篇，打开就能写。应用保留原包名 `com.weike.overflownotes` 和原数据库名，以便升级旧数据。
 
-## 📱 关于
+## 从今天开始
 
-「溢出笔记」是一款 HarmonyOS NEXT 原生笔记应用，面向追求效率与美感的用户。
+- **日记**顶部是每日分数和随笔。0 到 100 分可选。默认显示 0，主动选择「记 0 分」才会把零分计入统计。旧日记只有非零分数计入统计。
+- **PDCA** 按计划、执行、检查、改进记录。前一天的改进会自动成为今天的计划，手动编辑或清空后独立保存。计划支持 `- [ ] 待办`，在执行栏勾选，在检查栏查看未完成项，在改进栏选择延续到明天的事项。
+- **补写**可以使用日历、日期选择器，或在日期栏左右滑动。跨日时，正在编辑的日记可以继续补写或切换到今天。后台任务以本地凌晨一点为目标，实际时间取决于系统调度。打开应用会补齐漏建的日期，并尝试获取当天实况。以前的日期优先使用本地记录，缺失时可以手动选择天气、地点和时间。
+- **图片和语音**按栏目添加。点图片可放大、移动、切换或移除。语音识别依赖系统服务与麦克风权限，应用不保存原始录音。
+- **日历、统计和复盘**可以查看往年今天、分数趋势、分布及连续记录。周、月、年复盘分别沿用上一期改进。搜索支持日记、普通笔记以及日期、分数、栏目、天气、地点、图片筛选。
+- **设置**中可选择字号、行距、加粗、纸张、27 套配色及跟随系统、浅色或深色外观。普通日记历史和回收站保留 30 天。清空当天保留天气，恢复时会保存当前版本。
+- **笔记本**支持常规与加密笔记本、Markdown、回收站和最近 20 个笔记版本。删除的笔记保留 30 天。
 
-### 核心功能
+## 隐私与备份
 
-| 功能 | 说明 |
-|------|------|
-| Markdown 编辑 | 自研解析器，6种语法，零依赖 |
-| 图文卡片导出 | 小红书 3:4 / 抖音 9:16 / 通用 16:9 |
-| 主题系统 | 27套配色，16 Token 动态派生 |
-| 卡片模板 | 12套磨砂玻璃模板，配置驱动 |
-| 文档导入 | .txt / .md / .docx |
-| 加载动画 | 13种（7 Lottie + 5 数学曲线 + Rose Spinner） |
+本地关系数据库使用系统加密，导入图片按块保存在库内。加密笔记本使用独立密码，支持自愿开启指纹。快速连点三下「每日分数」或分值进入隐私日记，每次进入都要密码。熄屏或进入后台会锁定。改密前需验证旧密码。忘记密码无法用备份密码替代。写入失败时会尝试保留密文草稿，若设备空间耗尽，进程退出前未能写入的草稿可能丢失。
 
-### 技术栈
+在「设置 → 导出 ZIP、备份与导入」中操作。
 
-- **语言：** ArkTS
-- **框架：** ArkUI（Stage 模型）
-- **架构：** ArkTS + WebView 混合架构
-- **数据库：** @ohos.data.relationalStore
-- **最低版本：** HarmonyOS NEXT 5.0
-- **包名：** `com.weike.overflownotes`
+| 格式 | 内容与用途 |
+| --- | --- |
+| 阅读版 ZIP | 单日、当月或整本普通日记，解压后打开 index.html。包含原图、天气和地点，**未加密**。只支持导入本应用生成的格式。 |
+| 密码备份 .pdca | 日记、天气、图片、复盘、笔记本和隐私日记。独立加密区保留原密码。适用于换机、卸载前保存。 |
+| 本机自动备份 | 默认关闭。手动开启后，每天最多生成一份，保留最近七份。关闭后仍能在本机恢复已有文件。密钥保存在本机加密库内，卸载后可能无法使用。 |
 
-## 🚀 快速开始
+导入按日期、复盘周期和笔记编号合并，已有本地内容优先。加密区密钥冲突时，首次恢复会撤销。可以明确选择跳过冲突区后重试。历史版本、回收站、未保存的草稿和指纹设置不随备份迁移。导出请选择新文件，已有内容的文件会被拒绝写入。
 
-### 安装
+## 构建和验证
 
-华为应用市场搜索「溢出笔记」或「Overflow Notes」
-
-### 本地构建
+使用 DevEco Studio 打开 [apps/harmonyos](apps/harmonyos)。工程版本 6.1.1，目标 API 24，兼容 API 22。仓库只提供未签名配置。如需签名，请在本机配置证书，避免提交私钥、凭据和本机路径。已安装并配置 ohpm 和 hvigorw 时，可从仓库根运行以下命令。
 
 ```bash
-# 需要 DevEco Studio 6.1.1 + HarmonyOS SDK 5.0+
-cd apps/harmonyos
-hvigorw assembleHap
+./tools/build-hap.sh
 ```
 
-## 📂 目录结构
+使用 Node.js 22.13 以上版本可独立运行本地回归。
 
-```
-overflow-notes/
-├── apps/harmonyos/          # 📱 鸿蒙 App 源码（47个 .ets 文件）
-├── docs/                    # 📖 开发文档
-│   ├── architecture/        #   架构决策记录
-│   ├── design/              #   设计文档
-│   ├── workflow/            #   协作工作流
-│   └── postmortem/          #   事故复盘
-├── ai-collaboration/        # ⭐ AI 协作实验记录
-│   ├── team/                #   角色定义
-│   ├── sessions/            #   关键对话复盘
-│   ├── prompts/             #   Prompt 模板
-│   └── methodology/         #   方法论沉淀
-├── tools/                   # 🔧 自研工具链
-├── resources/               # 🌐 外部工具索引
-├── assets/                  # 🎨 设计资源
-└── media/                   # 📸 宣传素材
+```bash
+npm ci --prefix tests
+TZ=Asia/Shanghai npm test --prefix tests
+TZ=America/New_York npm test --prefix tests
+ARCHIVE_STRESS=1 node --max-old-space-size=96 tests/archive.cjs
 ```
 
-## 🧠 这不是一个普通的开源项目
+测试使用实际 ArkTS 控制逻辑、SQLite、Node 加密接口和 fflate，模拟系统服务与界面事件。它们不能验证 ArkUI 编译、系统权限或设备行为。工程还包含 [Hypium 单元测试](apps/harmonyos/entry/src/test) 和 [设备测试](apps/harmonyos/entry/src/ohosTest/ets/test)。
 
-核心实验：**人类 + AI 协作开发**
+[设计说明](docs/specs/2026-12-31-diary-design.md) · [实施与验收计划](docs/plans/2026-12-31-diary.md) · [贡献指南](CONTRIBUTING.md)
 
-| 成员 | 身份 | 模型/工具 | 职责 |
-|------|------|-----------|------|
-| Weike | 人类 | — | 测试、决策、手动传话 |
-| lolo | 紫色小猫 | OpenClaw + MiMo v2.5 Pro | 创意、审美、代码实现 |
-| Dex | 深蓝猫头鹰 | Codex + DeepSeek v4 Pro | 架构、重构、深度推理 |
-
-**协作模式：** 手动传话（lolo ↔ Weike ↔ Dex），无自动对接。
-
-详见 [AI 协作实验](ai-collaboration/)
-
-## 🔧 技术亮点
-
-- **ArkTS + WebView 混合架构：** H5 渲染 UI，ArkTS 处理逻辑，JSBridge 通信
-- **零第三方库：** 自研 Markdown 解析器、自研导出逻辑
-- **16 Token 动态派生主题系统：** AppStorage 驱动，22 文件接入
-- **组件截图导出：** componentSnapshot → PixelMap → PNG → 系统相册
-
-## ⚠️ 关键踩坑（精选）
-
-| 坑 | 解决 |
-|----|------|
-| 编译缓存污染 | Clean Project |
-| Web 组件 64×64 不渲染 | 最小 200×200 |
-| @Builder 返回 void | 不链式调用 |
-| 无解构赋值 | 索引访问 |
-| media.AVPlayerState 不存在 | SDK 6.1.1 用 string |
-| @Prop 与内置属性同名 | 改名 |
-
-完整踩坑表 → [docs/pitfalls.md](docs/pitfalls.md)
-
-## 💥 事故复盘（公开处刑）
-
-- [6.28 MusicPage 代码覆盖灾难](docs/postmortem/2026-06-28-musicpage.md)
-- [7.3 布局调试信任危机](docs/postmortem/2026-07-03-layout.md)
-
-## 📊 开发数据
-
-| 指标 | 数值 |
-|------|------|
-| 开发天数 | 29天 |
-| 工作时长 | 200+ 小时 |
-| 代码文件 | 47 个 .ets |
-| 编译错误 | 数百次 |
-| 文档产出 | 60+ 份 |
-| 迭代版本 | ProfileCard 14版、LoadingAnimSelector 9版 |
-
-## 🛠️ 开发工具
-
-| 工具 | 用途 |
-|------|------|
-| DevEco Studio | 鸿蒙开发 IDE |
-| v0.dev | AI UI 生成 |
-| bolt.new | AI 代码生成 |
-| OpenClaw | AI Agent 框架（lolo） |
-| Codex | AI 编码助手（Dex） |
-
-详见 [resources/](resources/)
-
-## 📜 开源协议
-
-- **代码：** [MIT License](LICENSE)
-- **设计资源：** [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
-
-## 🤝 贡献
-
-欢迎 Issue 和 PR！详见 [CONTRIBUTING.md](CONTRIBUTING.md)
-
-## 💜 品牌
-
-**AI溢出** — AI不是工具，是搭档，一起成长。
-
-紫 `#8B5CF6` / 青 `#06B6D4` / 粉 `#F472B6`
-
----
-
-🧠⚙️☕
+原项目为 AI溢出团队的溢出笔记。代码遵循 [MIT License](LICENSE)，设计资源遵循 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。

@@ -1,3 +1,5 @@
+import { runAutoBackup } from '../utils/AutoBackup'
+import { openDiary } from '../common/OpenDiary'
 import { WorkSchedulerExtensionAbility, workScheduler } from '@kit.BackgroundTasksKit'
 import { backgroundAllowed, collectToday } from '../common/DiaryWeather'
 import { DiaryStore } from '../database/DiaryStore'
@@ -13,10 +15,14 @@ export default class DailyWork extends WorkSchedulerExtensionAbility {
 
   private async run(): Promise<void> {
     const store = new DiaryStore()
-    await store.open(this.context)
+    await openDiary(this.context, store)
     const day = dayKey(new Date())
     await store.ensureThrough(day)
-    if (!this.stopped && backgroundAllowed(this.context)) await collectToday(store, day)
+    try {
+      if (!this.stopped && backgroundAllowed(this.context)) await collectToday(store, day)
+    } finally {
+      if (!this.stopped) await runAutoBackup(this.context, store)
+    }
   }
 
   onWorkStop(work: workScheduler.WorkInfo): void {
