@@ -94,11 +94,10 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
     var gate by remember { mutableStateOf(false) }
     if (gate) {
         BackHandler { gate = false }
-        val setup = vm.appLock == null
-        Gate(vm, "app", if (setup) "设置应用锁" else "验证后关闭应用锁", vm.appLock, setup) {
+        Gate(vm, "app", "修改应用密码", vm.appLock, true) {
             it.fill(0)
-            if (!setup) vm.runJob({ vm.appLock = null; gate = false }) { delete("lock","app") }
-            else gate = false
+            gate = false
+            vm.say("应用密码已修改")
         }
         return
     }
@@ -113,7 +112,7 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
                 vm.runJob { cleanMedia(); vm.say("清理完成") }
             }) { Text("保留日记、历史和回收站仍在使用的图片。") }
             Button(onClick = { vm.go(Page.Archive) }) { Text("导出、备份与恢复") }
-            TextButton(onClick = { gate = true }) { Text(if (vm.appLock == null) "开启应用锁" else "关闭应用锁") }
+            TextButton(onClick = { gate = true }) { Text("修改应用密码") }
             Caption("加密笔记本离开应用时锁定，闲置时限可调整。")
             Options(vm, "idle", "5", listOf("1","5","15","30","0"), listOf("1 分钟","5 分钟","15 分钟","30 分钟","关闭"))
         }

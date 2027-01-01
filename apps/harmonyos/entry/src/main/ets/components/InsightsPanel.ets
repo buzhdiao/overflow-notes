@@ -1,3 +1,4 @@
+import { AppLock } from '../database/AppLock'
 import { Checklist, TaskProgress } from './Checklist'
 import { queueBackup } from '../common/BackupQueue'
 import { DiaryPalette } from '../model/DiaryPalette'
@@ -486,6 +487,8 @@ export struct InsightsPanel {
       Row() {
         Button('返回').fontSize(15).fontColor(this.colors.ink).backgroundColor(this.colors.soft)
           .onClick(() => { this.leave('') })
+        Button('首页').fontSize(15).fontColor(this.colors.accent).backgroundColor(this.colors.soft)
+          .margin({ left: 6 }).onClick(() => { AppLock.lock() })
         Blank()
         if (this.tab === 'review' && this.status) {
           Text(this.status).fontSize(13).fontColor(this.colors.muted).margin({ right: 8 })

@@ -4,8 +4,8 @@ import { relationalStore } from '@kit.ArkData'
 import { util } from '@kit.ArkTS'
 import { DatabaseHelper } from './DatabaseHelper'
 import { retrySeconds, secureTables, verifyPassword } from './SecureRecords'
-import { deriveKey, seal, unseal } from '../common/PasswordCrypto'
-import { enableFingerprint, fingerprintKey, forgetFingerprint } from '../common/NotebookFingerprint'
+import { deriveKey, seal } from '../common/PasswordCrypto'
+import { forgetFingerprint } from '../common/NotebookFingerprint'
 import { PrivacyGuard } from '../common/PrivacyGuard'
 
 const APP_KEY = 'application-lock/key'
@@ -77,10 +77,9 @@ export class AppLock {
       } finally {
         rows.close()
       }
-      if (credentials) await AppLock.protect()
+      await AppLock.protect()
       AppLock.credential = credentials
       AppLock.publish()
-      if (!credentials) AppStorage.setOrCreate('appUnlocked', true)
     } catch (_) {
       AppStorage.setOrCreate('appLockState', 'error')
     }
@@ -88,75 +87,49 @@ export class AppLock {
 
   private static publish(): void {
     AppStorage.setOrCreate('appLockState', AppLock.credential ? 'enabled' : 'disabled')
-    AppStorage.setOrCreate('appFingerprint', AppLock.credential?.biometric === true)
   }
 
   static retry(): Promise<number> {
     return retrySeconds(AppLock.store(), APP_KEY)
   }
 
-  static async unlock(password: string, fingerprint: boolean): Promise<void> {
+  static async unlock(password: string): Promise<void> {
     const record = AppLock.credential
     const token = AppLock.generation
-    if (!record || AppStorage.get<string>('appLockState') !== 'enabled' ||
-      (fingerprint && !record.biometric)) throw new Error('Locked')
-    const key = fingerprint ? await fingerprintKey(record.alias()) :
-      await verifyPassword(AppLock.store(), APP_KEY, record.salt, record.proof, password, APP_PROOF)
-    try {
-      if (fingerprint && await unseal(key, APP_KEY, record.proof) !== APP_PROOF) throw new Error('Locked')
-      if (token !== AppLock.generation || record !== AppLock.credential) throw new Error('Locked')
-      AppStorage.setOrCreate('appUnlocked', true)
-    } finally {
-      key.clearMem()
-    }
+    if (!record || AppStorage.get<string>('appLockState') !== 'enabled') throw new Error('Locked')
+    const key = await verifyPassword(AppLock.store(), APP_KEY, record.salt, record.proof, password, APP_PROOF)
+    key.clearMem()
+    if (token !== AppLock.generation || record !== AppLock.credential) throw new Error('Locked')
+    AppStorage.setOrCreate('appUnlocked', true)
   }
 
-  static async configure(password: string, next: string, biometric: boolean, disable: boolean): Promise<void> {
+  static async configure(password: string, next: string): Promise<void> {
     const token = AppLock.generation
     const old = AppLock.credential
-    if (!AppStorage.get<boolean>('appUnlocked') || (disable && !old) ||
-      (!disable && (!old || next) && next.length < 8)) throw new Error('Invalid configuration')
+    const state = AppStorage.get<string>('appLockState')
+    if (next.length < 8 || (old ? !AppStorage.get<boolean>('appUnlocked') || state !== 'enabled' :
+      state !== 'disabled')) throw new Error('Invalid configuration')
     const db = AppLock.store()
     if (old) {
       const verified = await verifyPassword(db, APP_KEY, old.salt, old.proof, password, APP_PROOF)
       verified.clearMem()
     }
-    if (disable) {
-      if (token !== AppLock.generation) throw new Error('Locked')
-      await db.executeSql('DELETE FROM application_lock WHERE id=1')
-      AppLock.credential = undefined
-      await AppLock.guard?.stop()
-      AppLock.guard = undefined
+    const salt = (await cryptoFramework.createRandom().generateRandom(32)).data
+    const key = await deriveKey(next, salt)
+    const record = new AppCredential()
+    record.salt = new util.Base64Helper().encodeToStringSync(salt)
+    try {
+      record.proof = await seal(key, APP_KEY, APP_PROOF)
+      if (token !== AppLock.generation || old !== AppLock.credential) throw new Error('Locked')
+      const sql = old ? 'UPDATE application_lock SET salt=?, proof=?, biometric=0 WHERE id=1' :
+        'INSERT INTO application_lock VALUES (1,?,?,0)'
+      await db.executeSql(sql, [record.salt, record.proof])
+      AppLock.credential = record
       AppLock.publish()
-      AppStorage.setOrCreate('appUnlocked', true)
-    } else {
-      const salt = (await cryptoFramework.createRandom().generateRandom(32)).data
-      const key = await deriveKey(next || password, salt)
-      const record = new AppCredential()
-      record.salt = new util.Base64Helper().encodeToStringSync(salt)
-      record.biometric = biometric
-      try {
-        record.proof = await seal(key, APP_KEY, APP_PROOF)
-        await AppLock.protect()
-        if (biometric) await enableFingerprint(record.alias(), key)
-        if (token !== AppLock.generation) throw new Error('Locked')
-        await db.executeSql('INSERT OR REPLACE INTO application_lock VALUES (1,?,?,?)',
-          [record.salt, record.proof, biometric ? 1 : 0])
-        AppLock.credential = record
-        AppLock.publish()
-      } catch (_) {
-        if (biometric) await forgetFingerprint(record.alias()).catch(() => {})
-        if (!old) {
-          await AppLock.guard?.stop()
-          AppLock.guard = undefined
-          AppStorage.setOrCreate('appUnlocked', true)
-        }
-        throw new Error('Configuration failed')
-      } finally {
-        key.clearMem()
-      }
+      if (!old && token === AppLock.generation) AppStorage.setOrCreate('appUnlocked', true)
+    } finally {
+      key.clearMem()
     }
-    // 新配置使用独立的随机别名，旧凭据无法打开新会话。
     if (old?.biometric) await forgetFingerprint(old.alias()).catch(() => {})
   }
 }

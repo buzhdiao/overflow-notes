@@ -160,6 +160,36 @@ const {
   await migrateDiary(db)
   await migrateDiary(db)
   assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 5)
+  const home = new DiaryPage()
+  home.ready = true
+  home.refreshDay = home.insightsController.flush = () => {}
+  let books = 0
+  global.router = { pushUrl: async ({ url }) => {
+    assert.equal(url, 'pages/NotebookPage')
+    books++
+  } }
+  global.AppLock = { lock() {
+    home.appUnlocked = false
+    home.gateChanged()
+    home.resetDestination()
+  } }
+  assert.equal(home.onBackPress(), false)
+  home.destination = 'books'
+  assert.equal(home.onBackPress(), true)
+  assert.equal(home.destination, '')
+  assert.equal(books, 0)
+  for (const target of ['diary', 'calendar', 'stats', 'books']) {
+    assert.equal(home.appUnlocked, false)
+    home.destination = target
+    home.appUnlocked = true
+    home.gateChanged()
+    assert.equal(home.destination, '')
+    assert.equal(home.tab, ['calendar', 'stats'].includes(target) ? target : '')
+    assert.equal(books, target === 'books' ? 1 : 0)
+    await home.navigate('home')
+    assert.equal(home.tab, '')
+    assert.equal(home.appUnlocked, false)
+  }
   const page = new DiaryPage()
   page.appUnlocked = true
   page.armClock = page.autoBackup = page.configureSchedule = page.fetchWeather = () => {}

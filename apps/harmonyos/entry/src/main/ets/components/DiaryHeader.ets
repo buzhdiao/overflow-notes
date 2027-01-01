@@ -25,6 +25,9 @@ export struct DiaryHeader {
   build() {
     Column({ space: 8 }) {
       Row() {
+        Button('首页').fontSize(14).padding({ left: 10, right: 10 }).margin({ right: 8 })
+          .backgroundColor(this.colors.soft).fontColor(this.colors.accent)
+          .onClick(() => { this.navigate('home') })
         Column({ space: 2 }) {
           Text('PDCA 日记').fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.colors.ink)
           Text(this.status).fontSize(12).fontColor(this.colors.muted).maxLines(2)

@@ -23,6 +23,35 @@ data class Snapshot(
 )
 
 enum class Page { Diary, Browse, Review, Books, Settings, Archive, History, Album, Private }
+val pages = listOf(Page.Diary, Page.Browse, Page.Review, Page.Books)
+
+internal class EntranceState {
+    var locked by mutableStateOf(true)
+        private set
+    var destination by mutableStateOf<Page?>(null)
+        private set
+    var session by mutableIntStateOf(0)
+        private set
+
+    fun choose(target: Page) {
+        if (locked && destination == null && target in pages) destination = target
+    }
+
+    fun authenticated(token: Int): Page? {
+        if (!locked || token != session) return null
+        val target = destination ?: return null
+        destination = null
+        locked = false
+        return target
+    }
+
+    fun lock(resume: Page? = null) {
+        session++
+        locked = true
+        destination = resume?.takeIf { it == Page.Archive || it in pages }
+    }
+}
+
 class DiaryModel(application: Application) : AndroidViewModel(application) {
     val app = application as DiaryApp
     var inputSection = -1
@@ -37,9 +66,11 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
     var status by mutableStateOf("正在打开加密库…")
     var ready by mutableStateOf(false)
     var failed by mutableStateOf(false)
-    var locked by mutableStateOf(true)
+    private val entrance = EntranceState()
+    val locked get() = entrance.locked
+    val destination get() = entrance.destination
+    val session get() = entrance.session
     var foreground by mutableStateOf(true)
-    var session by mutableIntStateOf(0)
     var appLock by mutableStateOf<JSONObject?>(null)
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     private var revision = 0
@@ -62,10 +93,8 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
                     app.store.get("lock", "app")
                 }
                 appLock = proof
-                locked = proof != null
                 reload()
                 ready = true
-                if (!locked) morning()
             } catch (_: Exception) { status = "无法打开本地加密库，请检查存储空间后重试" }
         }
     }
@@ -90,7 +119,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun go(target: Page, day: LocalDate = date) {
-        if (busy || day > LocalDate.now()) return
+        if (locked || busy || day > LocalDate.now()) return
         if (dirty) { say("正在保存，请稍后重试"); return }
         busy = true
         val token = session
@@ -184,12 +213,33 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun set(name: String, value: String) = runJob { set(name, value) }
+    fun choose(target: Page) {
+        if (foreground) entrance.choose(target)
+    }
+
+    fun enter(token: Int) {
+        if (!foreground || appLock == null) return
+        page = entrance.authenticated(token) ?: return
+        morning()
+    }
+
+    fun home() {
+        pending = null
+        request = null
+        inputSection = -1
+        lock(null)
+    }
+
+    private fun lock(resume: Page?) {
+        preview = null
+        entrance.lock(resume)
+        if (page == Page.Private) page = Page.Diary
+    }
+
     fun hide() {
         foreground = false
-        preview = null
-        session++
-        if (page == Page.Private) page = Page.Diary
-        if (appLock != null) locked = true
+        // Keep the system picker destination behind the same password prompt.
+        lock(if (request != null || inputSection >= 0 || pending != null) page else null)
     }
     fun morning() {
         if (locked || !ready) return

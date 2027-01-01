@@ -1,3 +1,4 @@
+import { DiaryHome } from '../components/DiaryHome'
 import { DiaryHeader } from '../components/DiaryHeader'
 import { DiaryNavigation } from '../components/DiaryNavigation'
 import { DiaryPalette } from '../model/DiaryPalette'
@@ -36,6 +37,9 @@ import { scheduleDaily } from '../common/DailySchedule'
 @Component
 struct DiaryPage {
   @StorageProp('appUnlocked') @Watch('gateChanged') appUnlocked: boolean = false
+  @StorageProp('appLockEpoch') @Watch('resetDestination') lockEpoch: number = 0
+  @State destination: string = ''
+  @State openingBooks: boolean = false
   @State hints: string[] = DEFAULT_HINTS.slice()
   @State entry: Diary = new Diary(dayKey(new Date()))
 
@@ -73,16 +77,39 @@ struct DiaryPage {
   private collecting: boolean = false
   private visible: boolean = true
 
+  resetDestination(): void {
+    this.destination = ''
+  }
+
+  async enterBooks(): Promise<void> {
+    this.openingBooks = true
+    try {
+      await router.pushUrl({ url: 'pages/NotebookPage' })
+    } catch (_) {
+      AppLock.lock()
+      this.notify('打开笔记本失败，请重试')
+    } finally {
+      this.openingBooks = false
+    }
+  }
+
   gateChanged(): void {
     if (!this.ready) return
     if (this.appUnlocked) {
-      if (this.visible) this.refreshDay()
+      const target = this.destination
+      this.destination = ''
+      if (target === 'calendar' || target === 'stats') this.tab = target
+      if (target === 'books') this.enterBooks()
+      else if (this.visible) this.refreshDay()
     } else {
       this.privateOpen = false
       this.expanded = ''
       this.cancelSpeech()
       this.flush()
       if (this.tab) this.insightsController.flush()
+      this.tab = ''
+      this.panel = ''
+      this.editingWeather = false
     }
   }
 
@@ -115,7 +142,11 @@ struct DiaryPage {
   }
 
   onBackPress(): boolean {
-    if (!this.appUnlocked) return false
+    if (!this.appUnlocked) {
+      if (!this.destination) return false
+      AppLock.lock()
+      return true
+    }
     if (this.privateOpen) {
       this.privateOpen = false
       return true
@@ -141,8 +172,7 @@ struct DiaryPage {
       this.cancelSpeech()
       return true
     }
-    if (this.saves.clean()) return false
-    this.flush()
+    AppLock.lock()
     return true
   }
 
@@ -263,6 +293,10 @@ struct DiaryPage {
   }
 
   async navigate(target: string): Promise<void> {
+    if (target === 'home') {
+      AppLock.lock()
+      return
+    }
     if (this.busy || this.listening >= 0) return
     this.busy = true
     try {
@@ -506,7 +540,13 @@ struct DiaryPage {
           Button('重试').onClick(() => { this.start() })
         }
       } else if (!this.appUnlocked) {
-        AppLockPanel()
+        if (this.destination) {
+          AppLockPanel({ onCancel: () => { AppLock.lock() } })
+        } else {
+          DiaryHome({ choose: (target: string) => { this.destination = target } })
+        }
+      } else if (this.openingBooks) {
+        LoadingProgress()
       } else if (this.privateOpen) {
         PrivateDiaryPanel({ day: this.entry.day, onExit: (message: string) => {
           this.privateOpen = false

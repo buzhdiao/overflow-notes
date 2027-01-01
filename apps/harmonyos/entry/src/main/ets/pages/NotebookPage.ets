@@ -1,4 +1,4 @@
-import { AppLockPanel } from '../components/AppLockPanel'
+import { AppLock } from '../database/AppLock'
 import { router } from '@kit.ArkUI'
 import { Notebook, NotebookStore, BookNote } from '../database/NotebookStore'
 import { MarkdownEditor } from '../components/MarkdownEditor'
@@ -58,8 +58,10 @@ struct NotebookPage {
   }
 
   gateChanged(): void {
-    if (!this.appUnlocked) this.onPageHide()
-    else if (this.openingRoute) this.openRoute()
+    if (!this.appUnlocked) {
+      this.onPageHide()
+      router.back()
+    } else if (this.openingRoute) this.openRoute()
   }
 
   touch(): void {
@@ -187,8 +189,8 @@ struct NotebookPage {
   }
 
   onBackPress(): boolean {
-    if (!this.appUnlocked) return true
-    this.back()
+    if (!this.appUnlocked) router.back()
+    else this.back()
     return true
   }
 
@@ -639,7 +641,7 @@ struct NotebookPage {
   build() {
     Column() {
       if (!this.appUnlocked) {
-        AppLockPanel()
+        Button('返回首页').onClick(() => { router.back() })
       } else {
         this.openBookPage()
       }
@@ -654,6 +656,10 @@ struct NotebookPage {
           .backgroundColor(this.colors.soft).fontColor(this.colors.accent).onClick(() => { this.back() })
         Text(this.mode === 'shelf' ? '笔记本' : (this.mode === 'create' ? '新建笔记本' : this.book.name))
           .fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.colors.ink).layoutWeight(1).maxLines(1)
+        if (this.mode === 'shelf') {
+          Button('首页').backgroundColor(this.colors.soft).fontColor(this.colors.accent)
+            .onClick(() => { AppLock.lock() })
+        }
       }.width('100%')
       if (this.message) {
         Text(this.message).fontColor(this.colors.ink)

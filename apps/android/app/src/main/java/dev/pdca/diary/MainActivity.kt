@@ -70,7 +70,6 @@ private val dayColors = lightColorScheme(
 private val nightColors = darkColorScheme(primary = Color(0xff8bd8be), background = Color(0xff101b19),
     surface = Color(0xff1c2a26), secondaryContainer = Color(0xff214f41), onSecondaryContainer = Color(0xffc5eddb))
 
-val pages = listOf(Page.Diary, Page.Browse, Page.Review, Page.Books)
 val labels = listOf("日记", "回顾", "复盘", "笔记本")
 val symbols = listOf(Icons.Default.Edit, Icons.Default.Search, Icons.Default.CheckCircle, Icons.AutoMirrored.Filled.List)
 
@@ -101,13 +100,7 @@ val symbols = listOf(Icons.Default.Edit, Icons.Default.Search, Icons.Default.Che
                     Text(vm.status)
                     if (vm.status.startsWith("无法")) Button(onClick = vm::start) { Text("重试") }
                 }
-                vm.locked -> Box(Modifier.fillMaxSize().systemBarsPadding().windowInsetsPadding(rememberKeyboardInsets()).traceViewport()) {
-                    Gate(vm, "app", "应用锁", vm.appLock, false) { key ->
-                        key.fill(0)
-                        vm.locked = false
-                        vm.morning()
-                    }
-                }
+                vm.locked -> Entrance(vm)
                 else -> DiaryScaffold(vm)
             }
         }
@@ -126,14 +119,17 @@ val symbols = listOf(Icons.Default.Edit, Icons.Default.Search, Icons.Default.Che
         Page.Private -> vm.date.toString()
         else -> if (vm.page == Page.Diary) "PDCA 日记" else labels[pages.indexOf(vm.page)]
     }
-    fun back() = vm.go(if (vm.page == Page.Archive) Page.Settings else Page.Diary)
-    BackHandler(vm.page != Page.Diary || vm.busy || vm.dirty) { back() }
+    fun back() = if (nav) vm.home() else vm.go(if (vm.page == Page.Archive) Page.Settings else Page.Diary)
+    BackHandler { back() }
     Scaffold(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 23.sp) },
-                navigationIcon = { if (!nav) IconAction("返回", Icons.AutoMirrored.Filled.ArrowBack) { back() } },
+                navigationIcon = {
+                    if (nav) IconAction("首页", Icons.Default.Home, vm::home)
+                    else IconAction("返回", Icons.AutoMirrored.Filled.ArrowBack) { back() }
+                },
                 actions = {
                     if (vm.page == Page.Diary) {
                         TextButton(onClick = { if (vm.failed) vm.change(vm.entry) }) { Text(vm.status, fontSize = 12.sp) }
@@ -195,4 +191,48 @@ val symbols = listOf(Icons.Default.Edit, Icons.Default.Search, Icons.Default.Che
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp), content = body) },
         confirmButton = { TextButton(onClick = accept) { Text("确定") } },
         dismissButton = { TextButton(onClick = cancel) { Text("取消") } })
+}
+
+@Composable private fun Entrance(vm: DiaryModel) {
+    val target = vm.destination
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxSize().systemBarsPadding().windowInsetsPadding(rememberKeyboardInsets()).traceViewport()) {
+        if (target != null) {
+            BackHandler { vm.home() }
+            TextButton(onClick = vm::home) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
+                Text("返回首页")
+            }
+            val token = vm.session
+            key(token, target) {
+                val setup = vm.appLock == null
+                val name = labels.getOrNull(pages.indexOf(target)) ?: "应用"
+                Gate(vm, "app", if (setup) "首次使用 · 设置应用密码" else "进入$name", vm.appLock, setup) {
+                    it.fill(0)
+                    vm.enter(token)
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+                Text("PDCA 日记", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                Text("选择栏目后输入应用密码", color = colors.onSurfaceVariant)
+                pages.indices.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
+                        pair.forEach { i ->
+                            Card(onClick = { vm.choose(pages[i]) },
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                shape = RoundedCornerShape(22.dp),
+                                colors = CardDefaults.cardColors(containerColor = colors.surfaceContainer)) {
+                                Column(Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(30.dp)) {
+                                    Icon(symbols[i], null, Modifier.size(30.dp), tint = colors.primary)
+                                    Text(labels[i], fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

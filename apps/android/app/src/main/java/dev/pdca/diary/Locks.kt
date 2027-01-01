@@ -101,6 +101,8 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
     val ctx = LocalActivity.current as MainActivity
     val work = rememberCoroutineScope()
     var password by remember(scope) { mutableStateOf("") }
+    val changing = setup && scope == "app" && proof != null
+    var current by remember { mutableStateOf("") }
     var repeat by remember(scope) { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     Sheet {
@@ -108,13 +110,16 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
         CardBlock {
             Heading(title)
             if (setup) Caption("设置独立密码，至少 8 位。遗忘后无法通过备份密码找回。")
-            Password(password) { password = it }
+            if (changing) Password(current, "原应用密码") { current = it }
+            Password(password, if (changing) "新应用密码" else "密码") { password = it }
             if (setup) Password(repeat, "再次输入密码") { repeat = it }
             Button(enabled = !loading && password.isNotEmpty(), onClick = {
                 if (setup && (password.length < 8 || password != repeat)) {
                     vm.say("请检查密码长度和两次输入")
                     return@Button
                 }
+                val old = current
+                current = ""
                 val provided = password
                 password = ""; repeat = ""; loading = true
                 val token = vm.session
@@ -122,6 +127,8 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
                     try {
                         val key = withContext(vm.app.disk) {
                             if (setup) {
+                                if (changing) unlock(vm.app.store, scope,
+                                    requireNotNull(vm.app.store.get("lock", "app")), old).fill(0)
                                 val (record, secret) = credentials(scope, provided)
                                 when (scope) {
                                     PRIVATE -> {
@@ -129,15 +136,19 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
                                         vm.app.store.put("private","key",record.put("stamp","key"))
                                     }
                                     "app" -> {
+                                        check(changing || vm.app.store.get("lock", "app") == null)
+                                        withContext(Dispatchers.Main) { check(vm.session == token && vm.foreground) }
                                         vm.app.store.put("lock", "app", record)
                                         withContext(NonCancellable + Dispatchers.Main) {
                                             vm.appLock = record
-                                            if (vm.session != token || !vm.foreground) vm.locked = true
                                         }
                                     }
                                 }
                                 secret
-                            } else unlock(vm.app.store, scope, requireNotNull(proof), provided)
+                            } else {
+                                val row = if (scope == "app") vm.app.store.get("lock", "app") else proof
+                                unlock(vm.app.store, scope, requireNotNull(row), provided)
+                            }
                         }
                         if (token == vm.session && vm.foreground) success(key) else key.fill(0)
                     } catch (e: Exception) {
