@@ -47,6 +47,17 @@ class PortableTest {
         assertThrows(Exception::class.java) { readBackup(bytes.inputStream(), media, password) }
     }
 
+    @Test fun olderDaysKeepSectionIdentity() {
+        val day = Day(first).edit(3, "明日计划").edit(4, "随笔")
+        for (n in 4..5) {
+            val old = day.obj().put("fields", org.json.JSONArray(day.fields.take(n)))
+            val migrated = Day.parse(old)
+            assertEquals(day.fields.take(n), migrated.fields.take(n))
+            assertEquals(List(8-n) { "" }, migrated.fields.drop(n))
+            assertTrue(migrated.edit(7, "经验").recorded())
+        }
+    }
+
     @Test fun malformedRecordsAreRejected() {
         for (bad in listOf(
             Day(first).obj().put("score", 4),
@@ -63,6 +74,12 @@ class PortableTest {
     @Test fun harmonyRoundTrip() {
         org.junit.Assume.assumeNotNull(System.getenv("PDCA_BRIDGE"))
         val folder = System.getenv("PDCA_BRIDGE")!!
+        val old = ZipFile(File(folder, "legacy.zip")).use { readZip(it, media) }.days.single()
+        assertEquals("次年计划", old.fields.first())
+        assertEquals(8, old.fields.size)
+        val image = old.photos.single()
+        assertTrue(image.startsWith("1_"))
+        assertArrayEquals(File(folder, "legacy.image").readBytes(), media.read(image, 0)!! + media.read(image, 1)!!)
         for (ext in listOf("zip","pdca")) {
             val input = File(folder, "harmony.$ext")
             val lib = if (ext == "zip") ZipFile(input).use { readZip(it, media) }
@@ -72,6 +89,9 @@ class PortableTest {
             assertNull(lib.days[1].score)
             assertEquals("A<&>😀", lib.days.first().fields[4])
             assertEquals(3, lib.days.first().photos.size)
+            assertTrue(lib.days.first().photos.last().startsWith("7_"))
+            assertEquals(listOf("及时沟通", "准备不足", "提前检查"), lib.days.first().fields.drop(5))
+            lib.days[0] = lib.days.first().edit(7, "安卓经验")
             assertEquals("明天读书", resolveDays(lib.days)[second]!!.fields[0])
             if (ext == "pdca") {
                 assertEquals(2, lib.notes.size)

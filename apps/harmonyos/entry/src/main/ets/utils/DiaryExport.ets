@@ -8,7 +8,7 @@ import { photoBlocks } from '../common/DiaryPhotos'
 import { DiaryManifest } from './ArchiveZip'
 import { StoredDay } from './DiaryMerge'
 import { DiaryStore } from '../database/DiaryStore'
-import { DIARY_SECTIONS, JOURNAL_INDEX, DailyWeather, Diary, dayKey } from '../model/Diary'
+import { DIARY_SECTIONS, DailyWeather, Diary, dayKey, DIARY_ORDER } from '../model/Diary'
 
 const HEAD = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -128,7 +128,7 @@ class DiaryWriter {
     const original = entry.photos
     for (let i = 0; i < original.length; i++) {
       const name = original[i]
-      if (!/^[0-4]_/.test(name)) throw new Error('Invalid photo section')
+      if (!/^[0-7]_/.test(name)) throw new Error('Invalid photo section')
       let image = new ZipPassThrough('')
       let first = true
       const count = await photoBlocks(name, async (bytes: Uint8Array) => {
@@ -163,7 +163,7 @@ class DiaryWriter {
     const paths = this.paths.get(entry.day) || []
     const labels = (entry.favorite ? '★ 收藏  ' : '') + entry.mood + ' ' + entry.tags.join(' · ')
     if (labels.trim()) await this.write('<small>' + escapeDiary(labels) + '</small>')
-    for (const index of [JOURNAL_INDEX, 0, 1, 2, 3]) {
+    for (const index of DIARY_ORDER) {
       const inherited = index === 0 && !entry.manualPlan && entry.fields[0].length > 0
       const origin = entry.incoming?.length ? (entry.inherited ? '来自前一天的改进和延期事项' : '来自延期事项') :
         '来自前一天的改进'

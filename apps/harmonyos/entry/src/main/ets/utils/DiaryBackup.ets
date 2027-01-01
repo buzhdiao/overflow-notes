@@ -69,7 +69,7 @@ async function readBackup(fd: number, merge: DiaryMerge, password: string,
       if (!Array.isArray(names)) throw new Error('Invalid photo list')
       entry.photos = []
       for (const name of names) {
-        if (typeof name !== 'string' || !/^[0-4]_/.test(name)) throw new Error('Invalid image section')
+        if (typeof name !== 'string' || !/^[0-7]_/.test(name)) throw new Error('Invalid image section')
         await merge.photo(Number(name[0]), entry.photos, async () => {
           const part = await stream.read()
           if (part.length === 1 && part[0] === 0) return new Uint8Array(0)

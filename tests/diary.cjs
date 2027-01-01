@@ -153,10 +153,13 @@ const {
   await assert.rejects(migrateDiary(db))
   assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 3)
   assert.equal(sql.prepare("SELECT 1 FROM sqlite_master WHERE name='diary_incoming'").get(), undefined)
+  failure = 'ALTER TABLE diary_history ADD COLUMN lessons'
+  await assert.rejects(migrateDiary(db))
+  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 4)
   failure = ''
   await migrateDiary(db)
   await migrateDiary(db)
-  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 4)
+  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 5)
   const page = new DiaryPage()
   page.appUnlocked = true
   page.armClock = page.autoBackup = page.configureSchedule = page.fetchWeather = () => {}
@@ -196,6 +199,9 @@ const {
   assert.equal(page.entry.scored, false)
   page.changeScore(0)
   page.change(4, '随笔')
+  page.change(5, '及时沟通')
+  page.change(6, '准备不足')
+  page.change(7, '提前检查')
   assert.equal(await page.flush(), true)
   assert.equal((await store.read(day)).scored, true)
   const entry = await store.read(day)
@@ -247,6 +253,7 @@ const {
   assert.equal((await history.list('', true)).length, 1)
   failure = ''
   await history.restore(item)
+  assert.deepEqual((await store.read(day)).fields.slice(5), ['及时沟通', '准备不足', '提前检查'])
   assert.equal((await history.list('', true)).length, 0)
   assert.deepEqual((await store.read(day)).photos, entry.photos)
   assert.equal((await store.read(day)).removed, false)

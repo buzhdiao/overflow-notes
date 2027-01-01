@@ -28,7 +28,7 @@ import { DiarySpeech } from '../common/DiarySpeech'
 import { pickPhotos } from '../common/DiaryPhotos'
 import { common } from '@kit.AbilityKit'
 import { DiaryStore } from '../database/DiaryStore'
-import { validScore, JOURNAL_INDEX, Diary, DailyWeather, dayKey, localDay, nextOne } from '../model/Diary'
+import { validScore, Diary, DailyWeather, dayKey, localDay, nextOne, DIARY_ORDER } from '../model/Diary'
 import { backgroundAllowed, collectToday } from '../common/DiaryWeather'
 import { scheduleDaily } from '../common/DailySchedule'
 
@@ -463,7 +463,7 @@ struct DiaryPage {
 
   @Builder
   sections() {
-    ForEach([JOURNAL_INDEX, 0, 1, 2, 3], (index: number) => {
+    ForEach(DIARY_ORDER, (index: number) => {
       DiarySection({
         day: this.entry.day, index: index, text: this.entry.fields[index], hint: this.hints[index],
         plan: this.entry.fields[0], improve: this.entry.fields[3], photos: this.entry.photos,

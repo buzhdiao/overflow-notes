@@ -80,7 +80,7 @@ private fun decode(row: JSONObject, uid: String, key: ByteArray): Note {
     var trash by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var tick by remember { mutableLongStateOf(0L) }
-    if (secure) LaunchedEffect(tick, edit, query) {
+    if (secure && vm.data.settings["idle"] != "0") LaunchedEffect(tick, edit, query) {
         delay((vm.data.settings["idle"]?.toLongOrNull() ?: 5L) * 60000)
         exit()
     }
@@ -92,18 +92,22 @@ private fun decode(row: JSONObject, uid: String, key: ByteArray): Note {
         val row = current.row
         val identity = row.getString("id")
         fun save(note: Note, remove: Boolean = false) {
+            if (vm.busy) return
             val version = snap || remove
             snap = false
             edit = if (remove || trash) null else note
             vm.secureWrite(key) { k ->
-                val old = get("note", identity)
-                if (version && old != null) remember("noteHistory", identity, old, remove)
+                if (secure) checkActiveKey(uid, k)
                 val now = System.currentTimeMillis()
                 val data = JSONObject(row.toString()).put("updated", now)
                     .put("title", if (secure) "" else note.title)
                     .put("content", if (!secure) note.body else Secrets.seal(k, "$uid/$identity", JSONArray(listOf(note.title, note.body)).toString()))
                 if (remove) data.put("deleted", now) else data.remove("deleted")
-                put("note", identity, data)
+                if (secure) drafts.save("note", identity, data, version, remove)
+                else transaction {
+                    if (version) get("note", identity)?.let { remember("noteHistory", identity, it, remove) }
+                    put("note", identity, data)
+                }
             }
         }
         Sheet {
@@ -115,7 +119,10 @@ private fun decode(row: JSONObject, uid: String, key: ByteArray): Note {
                     Button(onClick = { save(current) }) { Text("恢复笔记") }
                 } else {
                     Input(current.title, "标题") { save(current.copy(title = it)) }
-                    Writing(vm, current.body, "记录此刻…") { save(current.copy(body = it)) }
+                    var rendering by remember { mutableStateOf(false) }
+                    TextButton(onClick = { rendering = !rendering; tick++ }) { Text(if (rendering) "继续编辑" else "Markdown 预览") }
+                    if (rendering) MarkdownNote(current.body)
+                    else Writing(vm, current.body, "记录此刻…") { save(current.copy(body = it)) }
                     Row {
                         TextButton(onClick = { save(current) }) { Text("保存") }
                         TextButton(onClick = { save(current, true) }) { Text("移入回收站") }
@@ -160,7 +167,10 @@ private fun decode(row: JSONObject, uid: String, key: ByteArray): Note {
                         "pinned" to 0, "tags" to ""), "", "")
                 }) { Text("写笔记") }
             }
-            if (secure) BioButton(vm, uid, book, key)
+            if (secure) Row {
+                BioButton(vm, uid, book, key)
+                ChangePassword(vm, uid, exit)
+            }
             Input(query, "搜索本笔记本") { query = it }
         }
         items(notes.filter { (it.title + it.body).contains(query, true) }) { n ->

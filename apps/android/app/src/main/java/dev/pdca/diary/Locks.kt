@@ -28,7 +28,7 @@ fun credentials(scope: String, password: String): Pair<JSONObject, ByteArray> {
     return json("salt" to Secrets.encode(salt), (if (scope == PRIVATE) "encrypted" else "proof") to proof) to key
 }
 
-private fun unlock(store: Store, scope: String, row: JSONObject, password: String): ByteArray {
+internal fun unlock(store: Store, scope: String, row: JSONObject, password: String): ByteArray {
     val attempts = store.get("attempts", scope)
     val now = System.currentTimeMillis()
     require((attempts?.optLong("until") ?: 0L) <= now) { "尝试过于频繁，请稍后重试" }
@@ -183,27 +183,23 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
         }.onFailure { vm.say("无法读取当日内容，请重新解锁") }
     }
     fun save(value: String, trash: Boolean = false) {
+        if (vm.busy) return
         text = value
         val now = System.currentTimeMillis()
         val snapshot = trash || now - last > 300000
         if (snapshot) last = now
         vm.secureWrite(secret) { k ->
-            val old = get("private", stamp)
-            if (snapshot && old != null) remember("privateHistory", stamp, old, trash)
-            if (trash) {
-                delete("private", stamp)
-                put("privateDeleted", stamp, json())
-            } else {
-                put("private", stamp, json("stamp" to stamp, "salt" to "",
-                    "encrypted" to Secrets.seal(k, identity, value)))
-                delete("privateDeleted", stamp)
-            }
+            checkActiveKey(PRIVATE, k)
+            val row = if (trash) json() else json("stamp" to stamp, "salt" to "",
+                "encrypted" to Secrets.seal(k, identity, value))
+            drafts.save("private", stamp, row, snapshot, trash)
         }
     }
     if (!loaded) return
     Sheet {
         CardBlock {
             Heading("隐私日记")
+            ChangePassword(vm, PRIVATE) { vm.go(Page.Diary) }
             Caption("独立密码保护 · 熄屏或离开应用后退出")
             Writing(vm, text, "只写给自己…") { save(it) }
             Row {
@@ -217,9 +213,17 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
             }
         }
         if (show) {
+            if (text.isEmpty()) TextButton(onClick = {
+                vm.runJob({ vm.say("已允许恢复，请重新导入相同密码的备份") }) {
+                    delete("privateDeleted", stamp)
+                }
+            }) { Text("允许从备份恢复当天内容") }
             TextButton(onClick = { erase = true }) { Text("永久清除当日全部隐私记录") }
             for (row in history) CardBlock {
-                val value = remember(row) { Secrets.open(secret, identity, row.getJSONObject("value").getString("encrypted")) }
+                val value = remember(row) {
+                    runCatching { Secrets.open(secret, identity, row.getJSONObject("value").getString("encrypted")) }.getOrNull()
+                }
+                if (value == null) { Caption("此版本无法解密"); return@CardBlock }
                 Caption(if (row.optBoolean("trash")) "已删除" else "历史版本")
                 Text(value)
                 TextButton(onClick = { last = 0; save(value); show = false }) { Text("恢复") }
@@ -244,9 +248,42 @@ fun DiaryModel.secureWrite(secret: ByteArray, write: Store.(ByteArray) -> Unit) 
     val key = secret.copyOf()
     app.scope.launch {
         try {
-            app.store.transaction { app.store.write(key) }
+            app.store.write(key)
             withContext(Dispatchers.Main) { queueBackup() }
-        } catch (_: Exception) { say("保存失败，请检查空间后重试") }
+        } catch (_: Exception) {
+            say("保存失败，请检查空间并重试，退出进程可能丢失未写入的内容")
+            if (key.isNotEmpty()) {
+                key.fill(0)
+                delay(1500)
+                runCatching { app.store.drafts.retry() }.onFailure { say("密文草稿仍未写入，请释放空间后重试") }
+            }
+        }
         finally { key.fill(0) }
+    }
+}
+
+@Composable fun ChangePassword(vm: DiaryModel, scope: String, exit: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    TextButton(onClick = { open = true }) { Text("修改密码") }
+    if (!open) return
+    var current by remember { mutableStateOf("") }
+    var next by remember { mutableStateOf("") }
+    var again by remember { mutableStateOf("") }
+    Ask("修改独立密码", { open = false }, {
+        if (next.length < 8 || next != again || current.isBlank()) vm.say("请填写原密码并确认新密码，至少 8 位")
+        else {
+            val old = current
+            val password = next
+            open = false
+            vm.runJob({ vm.say("密码已修改，请重新解锁"); exit() }) {
+                rotate(scope, old, password)
+                vm.app.getSharedPreferences("biometric", 0).edit().remove(scope).apply()
+            }
+        }
+    }) {
+        Caption("同时更新历史和回收站。旧备份仍需原密码，修改后请创建新备份。")
+        Password(current, "原密码") { current = it }
+        Password(next, "新密码") { next = it }
+        Password(again, "确认新密码") { again = it }
     }
 }

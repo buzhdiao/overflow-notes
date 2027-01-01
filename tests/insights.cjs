@@ -134,6 +134,11 @@ const {
     (await search({ term: '测试' }, 1)).map((r) => r.noteId),
     ['n1'],
   )
+  sql.exec("UPDATE diary SET lessons='提前检查' WHERE day='2024-02-29'")
+  assert.equal((await search({ term: '提前检查' }))[0].day, '2024-02-29')
+  assert.equal((await search({ section: 7, term: '提前检查' })).length, 1)
+  assert.equal((await search({ section: 6, term: '提前检查' })).length, 0)
+  sql.exec("UPDATE diary SET lessons=''")
   assert.equal((await search({ term: '%' })).length, 1)
   assert.equal((await search({ term: "' OR 1=1 --" })).length, 0)
   assert.equal((await search({ term: '测试', section: 0 })).length, 0)

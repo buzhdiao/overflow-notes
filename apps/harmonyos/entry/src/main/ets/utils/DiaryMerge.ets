@@ -23,6 +23,7 @@ export interface StoredDay {
 }
 
 function normalizeEntry(entry: Diary): void {
+  if (Array.isArray(entry.fields) && entry.fields.length === 5) entry.fields.push('', '', '')
   if (entry.score === undefined) entry.score = 0
   if (entry.scored === undefined) entry.scored = entry.score !== 0
   if (entry.mood === undefined) entry.mood = ''
@@ -307,10 +308,11 @@ export class DiaryMerge {
     const result = this.skip ? this.local : entry
     const weather = addText ? entry.weather : this.local.weather
     await this.tx.execute(`INSERT OR REPLACE INTO diary
-      (day,plan,action,review,improve,journal,score,is_scored,photos,manual_plan,weather,mood,tags,favorite,removed,plan_snapshot)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)`,
+      (day,plan,action,review,improve,journal,score,is_scored,photos,manual_plan,weather,mood,tags,favorite,removed,plan_snapshot,positives,negatives,lessons)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`,
       [result.day, result.manualPlan ? result.fields[0] : '', result.fields[1], result.fields[2], result.fields[3],
         result.fields[JOURNAL_INDEX], result.score, result.scored ? 1 : 0, JSON.stringify(result.photos),
-        result.manualPlan ? 1 : 0, weather, result.mood, JSON.stringify(result.tags), result.favorite ? 1 : 0, result.manualPlan ? '' : snapshot])
+        result.manualPlan ? 1 : 0, weather, result.mood, JSON.stringify(result.tags), result.favorite ? 1 : 0, result.manualPlan ? '' : snapshot,
+        result.fields[5], result.fields[6], result.fields[7]])
   }
 }

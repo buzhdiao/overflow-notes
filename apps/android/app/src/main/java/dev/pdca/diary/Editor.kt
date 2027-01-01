@@ -1,5 +1,10 @@
 package dev.pdca.diary
 
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.Intent
@@ -114,14 +119,19 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconAction("前一天", Icons.AutoMirrored.Filled.ArrowBack) { vm.go(Page.Diary, vm.date.minusDays(1)) }
             Text(vm.date.format(DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日  E", Locale.CHINA)),
-                Modifier.weight(1f).clickable { pickDate(ctx, vm.date) { vm.go(Page.Diary, it) } },
+                Modifier.weight(1f).pointerInput(vm.date) {
+                    var delta = 0f
+                    detectHorizontalDragGestures(onDragStart = { delta = 0f }, onDragEnd = {
+                        if (kotlin.math.abs(delta) > 52.dp.toPx()) vm.go(Page.Diary, vm.date.plusDays(if (delta > 0) -1 else 1))
+                    }) { _, dx -> delta += dx }
+                }.clickable { pickDate(ctx, vm.date) { vm.go(Page.Diary, it) } },
                 fontSize = 18.sp, fontWeight = FontWeight.Bold)
             if (vm.date < LocalDate.now()) {
                 TextButton(onClick = { vm.go(Page.Diary, LocalDate.now()) }) { Text("今天") }
                 IconAction("后一天", Icons.AutoMirrored.Filled.ArrowForward) { vm.go(Page.Diary, vm.date.plusDays(1)) }
             }
         }
-        Surface(shape = RoundedCornerShape(22.dp), color = accent, contentColor = Color.White) {
+        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
             Column(Modifier.fillMaxWidth().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.clickable {
@@ -136,7 +146,7 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
                     FilledTonalButton(onClick = { score = true }) { Text(if (d.score == null) "评分" else "修改") }
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = { vm.change(d.copy(favorite = !d.favorite)) }) {
-                        Icon(Icons.Default.Star, "收藏", tint = if (d.favorite) Color(0xffffd88c) else Color.White.copy(.44f))
+                        Icon(Icons.Default.Star, "收藏", tint = if (d.favorite) Color(0xffffd88c) else MaterialTheme.colorScheme.onPrimary.copy(.55f))
                     }
                 }
                 val w = vm.data.weather[vm.date.toString()]
@@ -150,19 +160,24 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
             }
         }
         for (i in displayOrder) {
+            var collapsed by remember(i) { mutableStateOf(false) }
             CardBlock {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Heading(sections[i])
-                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.weight(1f).clickable { collapsed = !collapsed }.padding(vertical = 8.dp)) {
+                        Heading((if (collapsed) "▸ " else "▾ ") + sections[i])
+                    }
                     if (i == 4) TextButton(onClick = {
+                        collapsed = false
                         val now = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
                         vm.change(d.edit(i, d.fields[i] + (if (d.fields[i].isBlank()) "" else "\n") + "$now  "))
                     }) { Text("时间") }
                     TextButton(onClick = {
+                        collapsed = false
                         vm.inputSection = i; vm.inputDay = vm.date
                         actions.photo(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
                     }) { Text("图片") }
                     TextButton(onClick = {
+                        collapsed = false
                         vm.inputSection = i; vm.inputDay = vm.date
                         runCatching { actions.voice(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -170,17 +185,21 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
                             .onFailure { vm.say("请安装支持中文的系统语音服务") }
                     }) { Text("语音") }
                 }
+                if (collapsed) {
+                    if (d.fields[i].isNotBlank()) Caption(d.fields[i].take(48))
+                    return@CardBlock
+                }
                 if (i == 0 && !d.manual && d.fields[i].isNotEmpty()) Caption("自动继承 · 编辑后独立保存")
                 Writing(vm, d.fields[i], if (vm.data.settings["hints"] == "0") "" else
-                    listOf("今天要完成什么？","做了哪些事？","哪些地方值得改进？","留给明天的行动","写下今天的琐事与心情…")[i]) {
+                    vm.data.settings["hint$i"].orEmpty().ifBlank { defaultHints[i] }) {
                     vm.change(d.edit(i, it))
                 }
-                if (i == 0) Tasks(d.fields[0], vm.date, { vm.change(d.edit(0, it)) }) { carry ->
-                    val action = listOf(d.fields[3], carry).filter(String::isNotBlank).joinToString("\n")
+                if (i == 0) Tasks(vm, d.fields[0], vm.date, { vm.change(d.edit(0, it)) }) { carry ->
+                    val action = appendGoals(d.fields[3], carry)
                     vm.change(d.edit(3, action))
                 }
                 d.photos.filter { it.startsWith("${i}_") }.forEach { name ->
-                    Photo(vm, name) { vm.change(vm.entry.copy(photos = vm.entry.photos - name), true) }
+                    Photo(vm, name, d.photos, editable = true)
                 }
             }
         }
@@ -200,9 +219,27 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
         shape = RoundedCornerShape(12.dp))
 }
 
-@Composable fun Tasks(plan: String, day: LocalDate, change: (String) -> Unit, carry: (String) -> Unit) {
+@Composable fun Tasks(vm: DiaryModel, plan: String, day: LocalDate, change: (String) -> Unit, carry: (String) -> Unit) {
     val ctx = LocalContext.current
-    var input by remember { mutableStateOf("") }
+    val draft = "task/$day"
+    var input by remember(day) { mutableStateOf("") }
+    var ready by remember(day) { mutableStateOf(false) }
+    var dropping by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(day) {
+        input = withContext(vm.app.disk) { vm.app.store.setting(draft) }
+        ready = true
+    }
+    fun update(text: String) {
+        input = text
+        vm.app.scope.launch { runCatching { vm.app.store.set(draft, text) }.onFailure { vm.say("任务草稿保存失败") } }
+    }
+    fun add() {
+        if (input.isNotBlank() && !vm.busy) {
+            change(appendGoals(plan, "- [ ] " + input.trim()))
+            update("")
+        }
+    }
+    ParentGoals(vm, "week", day.with(DayOfWeek.MONDAY), plan, change)
     val lines = plan.lines()
     val pending = mutableListOf<String>()
     lines.forEachIndexed { i, line ->
@@ -210,21 +247,35 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
         if (task.state == " ") pending.add(line)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Checkbox(task.state == "x", { change(lines.changed(i, task.line(if (it) "x" else " ")).joinToString("\n")) })
-            Text(task.text, Modifier.weight(1f))
+            Text(task.text + if (task.reason.isBlank()) "" else " · " + task.reason, Modifier.weight(1f))
+            if (task.state == " ") TextButton(onClick = { carry(line) }) { Text("转入 A") }
             TextButton(onClick = {
                 pickDate(ctx, day, true) { change(lines.changed(i, task.line(">", it)).joinToString("\n")) }
             }) { Text(task.due?.toString()?.takeLast(5) ?: "延期") }
-            TextButton(onClick = { change(lines.changed(i, task.line(if (task.state == "-") " " else "-")).joinToString("\n")) }) {
+            TextButton(onClick = {
+                if (task.state == "-") change(lines.changed(i, task.line(" ")).joinToString("\n"))
+                else dropping = i
+            }) {
                 Text(if (task.state == "-") "撤销" else "放弃")
             }
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) { Input(input, "添加任务") { input = it } }
-        IconAction("添加", Icons.Default.Add) {
-            if (input.isNotBlank()) { change((plan.trimEnd() + "\n- [ ] " + input.trim()).trimStart()); input = "" }
-        }
+    if (dropping in lines.indices) {
+        var reason by remember { mutableStateOf("") }
+        Ask("放弃任务", { dropping = -1 }, {
+            val task = Task.parse(lines[dropping])
+            if (task != null) {
+                val suffix = if (reason.isBlank()) "" else " 〔放弃：${reason.trim()}〕"
+                change(lines.changed(dropping, task.line("-") + suffix).joinToString("\n"))
+            }
+            dropping = -1
+        }) { Input(reason, "原因（可选）") { reason = it } }
     }
+    OutlinedTextField(input, ::update, Modifier.fillMaxWidth(), enabled = ready && !vm.busy,
+        singleLine = true, label = { Text("添加任务") },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { add() }),
+        trailingIcon = { IconAction("添加", Icons.Default.Add, ::add) })
     if (pending.isNotEmpty()) TextButton(onClick = { carry(pending.joinToString("\n")) }) { Text("未完成项转入 A") }
 }
 
@@ -277,24 +328,49 @@ private fun Media.preview(name: String, edge: Int): Bitmap? {
     return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
-@Composable fun Photo(vm: DiaryModel, name: String, remove: (() -> Unit)? = null) {
-    var enlarged by remember(name) { mutableStateOf(false) }
-    var loaded by remember(name) { mutableStateOf(false) }
-    val photo by produceState<Bitmap?>(null, name, enlarged) {
-        value = withContext(vm.app.disk) {
-            runCatching { vm.app.store.preview(name, if (enlarged) 1920 else 640) }.getOrNull()
+@Composable fun Photo(vm: DiaryModel, name: String, gallery: List<String> = listOf(name), editable: Boolean = false) {
+    var selected by remember(name) { mutableStateOf<String?>(null) }
+    Preview(vm, name, 640, Modifier.fillMaxWidth().height(170.dp).clickable { selected = name })
+    val current = selected ?: return
+    val index = gallery.indexOf(current)
+    if (index < 0) return
+    Dialog(onDismissRequest = { selected = null }) {
+        CardBlock {
+            Caption("${index+1} / ${gallery.size} · ${sections[current.first().digitToInt()]}")
+            Box(Modifier.weight(1f, fill = false)) {
+                key(current) { Preview(vm, current, 1920, Modifier.fillMaxWidth().heightIn(max = 520.dp)) }
+            }
+            Row {
+                TextButton(enabled = index > 0, onClick = { selected = gallery[index-1] }) { Text("上一张") }
+                TextButton(enabled = index < gallery.lastIndex, onClick = { selected = gallery[index+1] }) { Text("下一张") }
+                TextButton(onClick = { selected = null }) { Text("关闭") }
+            }
+            if (editable) {
+                Caption("移动到栏目")
+                ChipStrip(displayOrder.map { sections[it] }, displayOrder.indexOf(current.first().digitToInt())) { target ->
+                    selected = null
+                    val section = displayOrder[target]
+                    if (section != current.first().digitToInt()) {
+                        val date = vm.date
+                        vm.runJob { movePicture(date, current, section) }
+                    }
+                }
+                TextButton(onClick = {
+                    selected = null
+                    vm.change(vm.entry.copy(photos = vm.entry.photos - current), true)
+                }) { Text("从日记移除") }
+            }
         }
+    }
+}
+
+@Composable private fun Preview(vm: DiaryModel, name: String, edge: Int, modifier: Modifier) {
+    var loaded by remember(name) { mutableStateOf(false) }
+    val photo by produceState<Bitmap?>(null, name, edge) {
+        value = withContext(vm.app.disk) { runCatching { vm.app.store.preview(name, edge) }.getOrNull() }
         loaded = true
     }
     val image = photo
-    if (image != null) Image(image.asImageBitmap(), "日记图片",
-        Modifier.fillMaxWidth().height(170.dp).clickable { enlarged = true })
-    else if (loaded) TextButton(onClick = { enlarged = true }) { Text("无法预览，原始文件仍保留") }
-    if (enlarged) Dialog(onDismissRequest = { enlarged = false }) {
-        CardBlock {
-            if (image != null) Image(image.asImageBitmap(), "大图", Modifier.fillMaxWidth().heightIn(max = 520.dp))
-            if (remove != null) TextButton(onClick = { enlarged = false; remove() }) { Text("从日记移除") }
-            TextButton(onClick = { enlarged = false }) { Text("关闭") }
-        }
-    }
+    if (image != null) Image(image.asImageBitmap(), "日记图片", modifier)
+    else Box(modifier, contentAlignment = Alignment.Center) { Caption(if (loaded) "无法预览，原始文件仍保留" else "读取中…") }
 }

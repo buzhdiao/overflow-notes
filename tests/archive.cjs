@@ -273,9 +273,9 @@ INSERT INTO notes (title,content,created_at,updated_at,book_id,note_uuid,deleted
 ('a','Body',1,1,'default','1',0),('','locked',2,2,'private','2',0),('deleted','bin',1,1,'default','3',100);
 INSERT INTO diary_reviews VALUES ('week','2024-12-30','','testreview','','',0);
 INSERT INTO diary(day,plan,action,review,improve,weather,journal,photos,is_scored) VALUES
-('2025-01-01','','hello','','','sunny','A<&>😀','["4_a","1_b","3_c"]',1),
+('2025-01-01','','hello','','','sunny','A<&>😀','["4_a","1_b","7_c"]',1),
 ('2025-01-02','','','','','','','[]',0);
-UPDATE diary SET mood='愉快', tags='["散步","书"]',favorite=1,improve='明天读书' WHERE day='2025-01-01';
+UPDATE diary SET positives='及时沟通', negatives='准备不足', lessons='提前检查', mood='愉快', tags='["散步","书"]',favorite=1,improve='明天读书' WHERE day='2025-01-01';
 INSERT INTO diary(day,plan,action,review,improve,weather,manual_plan) VALUES
 ('2025-01-03','','','','','',1);
 INSERT INTO daily_weather(day,captured,latitude,longitude,place,summary,source,offset_minutes,observed,temperature,status)
@@ -285,7 +285,7 @@ VALUES ('2025-01-01',1735689600000,31.12,121.45,'上海','晴','系统',480,1735
     crypto.randomBytes(192 * 1024 * 3 + 3),
     crypto.randomBytes(300),
   ]
-  for (const [idx, name] of ['4_a', '1_b', '3_c'].entries()) {
+  for (const [idx, name] of ['4_a', '1_b', '7_c'].entries()) {
     const img = images[idx]
     for (let i = 0; i * 196608 < img.length; i++)
       sql
@@ -322,6 +322,8 @@ VALUES ('2025-01-01',1735689600000,31.12,121.45,'上海','晴','系统',480,1735
   const html = strFromU8(contents['index.html'])
   assert(html.includes('08:00 UTC+08:00'))
   assert(html.includes(day.entry.photos[0]))
+  const headings = ['随笔', '好的地方', '坏的地方', '经验', 'P · 计划'].map(label => html.indexOf('<h3>' + label))
+  assert(headings.every((v, i) => v >= 0 && (!i || v > headings[i - 1])))
   assert(!html.includes('data:image/'))
   assert(!html.includes('locked'))
   const single = tmp + '/single.zip'
@@ -432,6 +434,7 @@ VALUES ('2025-01-01',1735689600000,31.12,121.45,'上海','晴','系统',480,1735
       await restore(dir + '/android.' + ext)
       const entry = await store.read('2025-01-01')
       assert.equal(entry.fields[4], 'A<&>😀')
+      assert.deepEqual(entry.fields.slice(5), ['及时沟通', '准备不足', '安卓经验'])
       assert(entry.scored && entry.score === 0)
       assert.equal((await store.read('2025-01-02')).fields[0], '明天读书')
       assert.equal((await store.observation(entry.day)).temperature, 12.5)
@@ -495,7 +498,7 @@ VALUES ('2025-01-01',1735689600000,31.12,121.45,'上海','晴','系统',480,1735
     )
     assert.equal((await store.read('2025-01-02')).fields[0], '调整后')
     assert.equal((await store.read('2025-01-03')).fields[0], '')
-    for (const [idx, sec] of [4, 1, 3].entries())
+    for (const [idx, sec] of [4, 1, 7].entries())
       assert.deepEqual(
         Buffer.from(await m.photoBuffer(entry.photos.find((n) => n.startsWith(sec + '_')))),
         images[idx],
@@ -558,7 +561,7 @@ VALUES ('2025-01-01',1735689600000,31.12,121.45,'上海','晴','系统',480,1735
     assert.deepEqual(local.photos.slice(0, 4), ['4_same', '4_local', '1_different', '0_other'])
     assert.equal(local.photos.filter((n) => n.startsWith('4_')).length, 2)
     assert.equal(local.photos.filter((n) => n.startsWith('1_')).length, 2)
-    assert.equal(local.photos.filter((n) => n.startsWith('3_')).length, 1)
+    assert.equal(local.photos.filter((n) => n.startsWith('7_')).length, 1)
     assert.equal(local.scored, true)
     assert.equal(local.score, 0)
     assert.equal(local.weather, '雪')
@@ -611,6 +614,10 @@ VALUES ('2025-01-01',1735689600000,31.12,121.45,'上海','晴','系统',480,1735
   opts.preview = true
   await selected.read(store, pw, noop, false, opts)
   const legacy = await legacyArchives()
+  if (process.env.PDCA_HARMONY_OUT) {
+    fs.copyFileSync(legacy.zipped, process.env.PDCA_HARMONY_OUT + '/legacy.zip')
+    fs.writeFileSync(process.env.PDCA_HARMONY_OUT + '/legacy.image', legacy.legacyImage)
+  }
   fs.copyFileSync(legacy.zipped, replaced)
   opts.preview = false
   await assert.rejects(selected.read(store, pw, noop, false, opts), /Archive changed/)

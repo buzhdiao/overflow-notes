@@ -5,8 +5,8 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.util.UUID
 
-val sections = listOf("P · 计划", "D · 执行", "C · 检查", "A · 改进", "随笔")
-val displayOrder = listOf(4, 0, 1, 2, 3)
+val sections = listOf("P · 计划", "D · 执行", "C · 检查", "A · 改进", "随笔", "好的地方", "坏的地方", "经验")
+val displayOrder = listOf(4, 5, 6, 7, 0, 1, 2, 3)
 fun id() = UUID.randomUUID().toString()
 fun json(vararg pairs: Pair<String, Any?>) = JSONObject().apply {
     for ((k, v) in pairs) put(k, when (v) {
@@ -21,7 +21,7 @@ fun <T> List<T>.changed(i: Int, value: T) = toMutableList().also { it[i] = value
 
 data class Day(
     val date: LocalDate,
-    val fields: List<String> = List(5) { "" },
+    val fields: List<String> = List(sections.size) { "" },
     val score: Int? = null,
     val manual: Boolean = false,
     val mood: String = "",
@@ -53,8 +53,8 @@ data class Day(
             for (flag in listOf("scored", "favorite", "removed")) require(!o.has(flag) || o.get(flag) is Boolean)
             for (field in listOf("tags", "photos", "incoming")) require(!o.has(field) || o.get(field) is JSONArray)
             for (field in listOf("mood", "weather")) require(!o.has(field) || o.get(field) is String)
-            val fields = o.getJSONArray("fields").strings().let { if (it.size == 4) it + "" else it }
-            require(fields.size == 5)
+            val fields = o.getJSONArray("fields").strings().let { if (it.size in 4..5) it + List(sections.size - it.size) { "" } else it }
+            require(fields.size == sections.size)
             val value = o.optInt("score", 0)
             require(value in 0..100 && (value == 0 || o.optBoolean("scored", true)))
             if (o.has("score")) require((o.get("score") as? Number)?.toDouble() == value.toDouble())
@@ -77,7 +77,7 @@ data class Day(
 data class Incoming(val source: LocalDate, val raw: String) {
     val task get() = Task.parse(raw)
 }
-data class Task(val state: String, val text: String, val count: Int, val due: LocalDate?) {
+data class Task(val state: String, val text: String, val count: Int, val due: LocalDate?, val reason: String = "") {
     fun line(status: String = state, until: LocalDate? = due): String {
         val n = (count - (if (state == ">") 1 else 0)).coerceAtLeast(0) + if (status == ">") 1 else 0
         return "- [$status] $text" + (if (n > 0) " 〔延期${n}次〕" else "") +
@@ -86,9 +86,11 @@ data class Task(val state: String, val text: String, val count: Int, val due: Lo
     companion object {
         private val pattern = Regex("""- \[([ xX>\-])]\s+(.+?)(?: 〔延期(\d+)次〕)?(?: 〔延期至 (\d{4}-\d\d-\d\d)〕)?""")
         fun parse(raw: String): Task? {
-            val (state, text, count, due) = pattern.matchEntire(raw.trim())?.destructured ?: return null
+            val cause = if (raw.trim().startsWith("- [-] ")) Regex(""" 〔放弃：(.+)〕$""").find(raw.trim()) else null
+            val clean = if (cause == null) raw.trim() else raw.trim().take(cause.range.first)
+            val (state, text, count, due) = pattern.matchEntire(clean)?.destructured ?: return null
             return Task(state.lowercase(), text, count.toIntOrNull() ?: 0,
-                if (state == ">") runCatching { LocalDate.parse(due) }.getOrNull() else null)
+                if (state == ">") runCatching { LocalDate.parse(due) }.getOrNull() else null, cause?.groupValues?.get(1).orEmpty())
         }
     }
 }
@@ -128,4 +130,11 @@ fun resolveDays(raw: List<Day>): Map<LocalDate, Day> {
                 inherited = if (links.isEmpty()) null else base)
         }
     }
+}
+
+fun appendGoals(plan: String, lines: String): String {
+    val known = plan.lines().mapNotNull { Task.parse(it)?.text }.toMutableSet()
+    val extra = lines.lines().filter { line -> Task.parse(line)?.let { known.add(it.text) } == true }
+    if (extra.isEmpty()) return plan
+    return (listOf(plan.trimEnd()).filter { it.isNotBlank() } + extra).joinToString("\n")
 }

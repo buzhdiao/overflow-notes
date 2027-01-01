@@ -6,9 +6,9 @@ import { dayKey, previousDay } from '../model/Diary'
 import { DaySummary, periodStart, Review, SearchFilter, SearchResult } from '../model/Insights'
 
 const RECORDED = `(d.favorite = 1 OR d.mood <> '' OR d.tags <> '[]' OR d.is_scored = 1 OR d.photos <> '[]' OR
-  trim(d.plan || d.action || d.review || d.improve || d.journal, char(9,10,13,32)) <> '')`
+  trim(d.plan || d.action || d.review || d.improve || d.journal || d.positives || d.negatives || d.lessons, char(9,10,13,32)) <> '')`
 const PLAN = "CASE WHEN d.manual_plan = 1 OR d.plan <> '' THEN d.plan ELSE COALESCE(NULLIF(p.improve,''),d.plan_snapshot) END"
-const FIELDS: string[] = [PLAN, 'd.action', 'd.review', 'd.improve', 'd.journal']
+const FIELDS: string[] = [PLAN, 'd.action', 'd.review', 'd.improve', 'd.journal', 'd.positives', 'd.negatives', 'd.lessons']
 export const PAGE_SIZE = 40
 let draftWrites: Promise<boolean> = Promise.resolve(true)
 const pendingInputs = new Map<string, string>()
@@ -62,10 +62,10 @@ export class InsightsStore {
   async summaries(today: string, start: string = '1900-01-01', history: boolean = false): Promise<DaySummary[]> {
     const incoming = history ? null : await deferredRange(this.db, start, today)
     const range = history ? 'd.day < ? AND substr(d.day,6) = ?' : 'd.day BETWEEN ? AND ?'
-    const details = history ? '' : ', ' + PLAN + ', d.manual_plan, d.action || d.review || d.improve || d.journal'
+    const details = history ? '' : ', ' + PLAN + ', d.manual_plan, d.action || d.review || d.improve || d.journal || d.positives || d.negatives || d.lessons'
     const previous = history ? '' : "LEFT JOIN diary p ON p.day = date(d.day,'-1 day') AND p.removed = 0"
     const rows = await this.db.querySql(`SELECT d.day, d.score, d.is_scored, d.photos <> '[]',
-        substr(COALESCE(NULLIF(trim(d.journal),''),NULLIF(trim(d.action),''),NULLIF(trim(d.review),''),
+        substr(COALESCE(NULLIF(trim(d.journal),''),NULLIF(trim(d.positives),''),NULLIF(trim(d.negatives),''),NULLIF(trim(d.lessons),''),NULLIF(trim(d.action),''),NULLIF(trim(d.review),''),
           NULLIF(trim(d.plan),''),d.improve),1,80), substr(d.improve,1,120)${details}
       FROM diary d ${previous}
       WHERE d.removed = 0 AND ${range} AND ${RECORDED} ORDER BY d.day DESC`,
@@ -166,7 +166,7 @@ export class InsightsStore {
     const start = filter.start || '1900-01-01'
     const end = filter.end || dayKey(new Date())
     const field = filter.section >= 0 ? FIELDS[filter.section] :
-      [FIELDS[4], FIELDS[1], FIELDS[2], FIELDS[3], FIELDS[0]].join(" || char(10) || ")
+      [FIELDS[4], FIELDS[5], FIELDS[6], FIELDS[7], FIELDS[1], FIELDS[2], FIELDS[3], FIELDS[0]].join(" || char(10) || ")
     const term = filter.term.trim()
     const delayed = filter.section <= 0 ? await this.delayedMatches(start, end, term) : new Map<string, string>()
     const args: relationalStore.ValueType[] = [start, end]

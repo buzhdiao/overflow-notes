@@ -34,13 +34,24 @@ interface DiaryDao {
     @Insert fun add(pic: Picture)
     @Query("SELECT bytes FROM Picture WHERE name=:name AND part=:part")
     fun block(name: String, part: Int): ByteArray?
+    @Query("SELECT COUNT(*) FROM Picture WHERE name=:name") fun parts(name: String): Int
     @Query("SELECT DISTINCT name FROM Picture") fun names(): List<String>
     @Query("DELETE FROM Picture WHERE name=:name") fun discard(name: String)
 }
 
+interface DiaryStorage {
+    fun dao(): DiaryDao
+    fun <T> atomic(action: () -> T): T
+    fun checkIntegrity(): Boolean
+}
+
 @Database(entities = [Record::class, Picture::class], version = 1)
-abstract class DiaryDb : RoomDatabase() {
-    abstract fun dao(): DiaryDao
+abstract class DiaryDb : RoomDatabase(), DiaryStorage {
+    abstract override fun dao(): DiaryDao
+    override fun <T> atomic(action: () -> T): T = runInTransaction(Callable { action() })
+    override fun checkIntegrity() = openHelper.readableDatabase.query("PRAGMA quick_check").use {
+        it.moveToFirst() && it.getString(0) == "ok"
+    }
 }
 
 private const val DB_NAME = "pdca.db"
@@ -76,11 +87,12 @@ fun openDb(context: Context): DiaryDb {
         .build()
 }
 
-class Store(private val db: DiaryDb) : Media {
+class Store(private val db: DiaryStorage) : Media {
     private val dao = db.dao()
+    val drafts = Drafts(this)
     override fun read(name: String, part: Int) = dao.block(name, part)
     override fun write(name: String, part: Int, data: ByteArray) = dao.add(Picture(name, part, data))
-    fun <T> transaction(action: () -> T): T = db.runInTransaction(Callable { action() })
+    fun <T> transaction(action: () -> T): T = db.atomic(action)
     fun rows(kind: String) = dao.all(kind).map { it.obj() }
     fun get(kind: String, uid: String) = dao.get(kind, uid)?.obj()
     fun put(kind: String, uid: String, value: JSONObject) {
@@ -114,6 +126,10 @@ class Store(private val db: DiaryDb) : Media {
     fun days() = resolveDays(allDays())
     fun raw(date: LocalDate) = get("day", date.toString())?.let(Day::parse) ?: Day(date)
     fun remember(kind: String, uid: String, value: JSONObject, trash: Boolean = false) {
+        if (kind == "privateHistory" || kind == "noteHistory") {
+            rows(kind).filter { it.getString("owner") == uid }.sortedByDescending { it.getLong("time") }
+                .drop(19).forEach { delete(kind, it.getString("id")) }
+        }
         val key = id()
         put(kind, key, json("id" to key, "owner" to uid, "time" to System.currentTimeMillis(),
             "trash" to trash, "value" to value))
@@ -134,6 +150,7 @@ class Store(private val db: DiaryDb) : Media {
     }
 
     fun library(prefix: String = "", full: Boolean = true): Library {
+        drafts.retry()
         val lib = Library()
         lib.days.addAll(days().values.filter { !it.removed && it.date <= LocalDate.now() && it.date.toString().startsWith(prefix) })
         rows("weather").forEach { lib.weather[it.getString("day")] = it }
@@ -146,7 +163,11 @@ class Store(private val db: DiaryDb) : Media {
         return lib
     }
 
-    fun merge(lib: Library, skipLocked: Boolean, fill: Boolean): String {
+    fun merge(lib: Library, skipLocked: Boolean, options: MergeOptions): String {
+        var photos = 0
+        var ignored = 0
+        var notes = 0
+        var reviews = 0
         var added = 0
         var kept = 0
         var filled = 0
@@ -174,11 +195,11 @@ class Store(private val db: DiaryDb) : Media {
         }
         for (note in lib.notes) {
             val uid = note.getString("id")
-            if (note.getString("book") !in blocked && get("note", uid) == null) put("note", uid, note)
+            if (note.getString("book") !in blocked && get("note", uid) == null) { put("note", uid, note); notes++ }
         }
         for (r in lib.reviews) {
             val uid = r.getString("kind") + ":" + r.getString("start")
-            if (get("review", uid) == null) put("review", uid, r)
+            if (get("review", uid) == null) { put("review", uid, r); reviews++ }
         }
         val incomingDates = lib.days.map { it.date }.toSet()
         for (d in lib.days) {
@@ -190,30 +211,59 @@ class Store(private val db: DiaryDb) : Media {
             val linked = d.incoming.filter { raw(it.source).let { day -> !day.removed && !day.manual } }
             val incoming = if (d.manual) d else d.copy(fields = d.fields.changed(0, mergeTasks(base, linked)),
                 incoming = linked, inherited = if (linked.isEmpty()) null else base)
-            if (local.removed || local.recorded() || local.manual || local.fields[0].isNotEmpty()) {
-                d.photos.forEach { dao.discard(it) }
-                kept++
-                if (fill && !local.removed) {
-                    val merged = local.copy(fields = local.fields.mapIndexed { i, text ->
-                        if (text.isNotEmpty() || (i == 0 && (local.manual || !incoming.manual || prev.fields[3].isNotBlank()))) text
-                        else incoming.fields[i]
-                    }, score = local.score ?: d.score, mood = local.mood.ifBlank { d.mood },
-                        favorite = local.favorite || d.favorite, tags = (local.tags + d.tags).distinct(),
-                        manual = local.manual || (incoming.manual && prev.fields[3].isBlank() && local.fields[0].isBlank() && incoming.fields[0].isNotEmpty()))
-                    if (merged != local) { save(merged, true); filled++ }
-                }
+            val keep = if (local.removed) !options.removed else
+                local.recorded() || local.manual || local.fields[0].isNotEmpty()
+            if (keep) {
+                val merged = fillDay(local, incoming, prev, options)
+                for (name in d.photos) if (name !in merged.photos) { dao.discard(name); ignored++ } else photos++
+                if (merged != local) { save(merged, true); filled++ } else kept++
             } else {
                 save(incoming.copy(weather = local.weather.ifEmpty { d.weather }))
+                photos += d.photos.size
                 added++
             }
-            if (!local.removed && get("weather", date) == null) lib.weather[date]?.let { put("weather", date, it) }
+            if ((!local.removed || options.removed) && get("weather", date) == null)
+                lib.weather[date]?.let { put("weather", date, it) }
         }
-        return "新增 $added 天，保留 $kept 天，补齐 $filled 天，跳过 $skipped 个冲突区"
+        return "新增 $added 天，保留 $kept 天，补齐 $filled 天，跳过 $skipped 个冲突区。新增 $notes 篇笔记、$reviews 篇复盘、$photos 张图片，跳过 $ignored 张图片，源文件缺失 ${lib.missing} 张原图。"
+    }
+
+    fun movePicture(date: LocalDate, name: String, section: Int) = transaction {
+        val day = raw(date)
+        require(name in day.photos && section in sections.indices)
+        val target = "${section}_${id()}"
+        val count = dao.parts(name)
+        require(count > 0)
+        for (part in 0 until count) write(target, part, requireNotNull(read(name, part)))
+        save(day.copy(photos = day.photos.changed(day.photos.indexOf(name), target)), true)
+    }
+
+    fun checkStorage(): String {
+        check(db.checkIntegrity()) { "数据库检查异常，请先备份" }
+        val names = dao.names().toSet()
+        val used = references()
+        var broken = (used - names).size
+        for (name in names) {
+            var count = 0
+            var size = CHUNK
+            while (size == CHUNK) {
+                val block = read(name, count) ?: break
+                size = block.size
+                count++
+            }
+            if (count != dao.parts(name) || size !in 1..CHUNK) broken++
+        }
+        return "数据库快速检查通过。共 ${names.size} 张图片，$broken 张缺失或分块异常，${(names - used).size} 张未引用。"
+    }
+
+    private fun references(): Set<String> {
+        val used = allDays().flatMap { it.photos }.toMutableSet()
+        rows("history").forEach { used.addAll(it.getJSONObject("value").list("photos")) }
+        return used
     }
 
     fun cleanMedia() = transaction {
-        val used = allDays().flatMap { it.photos }.toMutableSet()
-        rows("history").forEach { used.addAll(it.getJSONObject("value").list("photos")) }
+        val used = references()
         dao.names().filterNot(used::contains).forEach(dao::discard)
     }
 }

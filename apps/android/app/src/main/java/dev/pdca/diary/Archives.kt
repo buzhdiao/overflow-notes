@@ -24,8 +24,12 @@ class Library(
     val notes: MutableList<JSONObject> = mutableListOf(),
     val privateRows: MutableList<JSONObject> = mutableListOf()
 ) {
+    var missing = 0
     fun record(d: Day) = json("entry" to d.obj(), "observation" to weather[d.date.toString()])
     fun add(record: JSONObject, photo: (String) -> String) {
+        val absent = record.optInt("missing")
+        require(absent >= 0 && absent <= Int.MAX_VALUE - missing)
+        missing += absent
         val entry = record.getJSONObject("entry")
         require(entry.get("photos") is org.json.JSONArray)
         val day = Day.parse(entry)
@@ -132,7 +136,7 @@ fun readBackup(stream: InputStream, media: Media, password: String): Library {
         require(count in 0..100000)
         repeat(count) {
             lib.add(JSONObject(text())) { old ->
-                require(old.matches(Regex("[0-4]_.+")))
+                require(old.matches(Regex("[0-7]_.+")))
                 val name = "${old.first()}_${id()}"
                 var part = 0
                 var size = CHUNK
@@ -294,6 +298,7 @@ fun exportZip(lib: Library, media: Media, output: OutputStream) {
 }
 
 fun readZip(zip: ZipFile, media: Media): Library {
+    if (zip.size() == 1) return readLegacy(zip, media)
     val used = mutableSetOf<String>()
     fun consume(path: String, limit: Long, action: (ByteArray) -> Unit) {
         val item = requireNotNull(zip.getEntry(path))
@@ -326,7 +331,7 @@ fun readZip(zip: ZipFile, media: Media): Library {
         val record = obj("diary/$date.json")
         require(record.getJSONObject("entry").getString("day") == stamp)
         lib.add(record) { path ->
-            require(path.matches(Regex("""images/$date-[0-4]-\d+\.(jpeg|png|gif|bmp|avif|heic|webp)""")))
+            require(path.matches(Regex("""images/$date-[0-7]-\d+\.(jpeg|png|gif|bmp|avif|heic|webp)""")))
             val name = "${path[18]}_${id()}"
             var part = 0
             consume(path, 512L * 1024 * 1024) { media.write(name, part++, it) }

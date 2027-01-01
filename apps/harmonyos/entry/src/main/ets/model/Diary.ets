@@ -1,5 +1,6 @@
 // 栏目顺序同时用于图片归属和备份，新增栏目只在末尾追加。
-export const DIARY_SECTIONS: string[] = ['P · 计划', 'D · 执行', 'C · 检查', 'A · 改进', '随笔']
+export const DIARY_SECTIONS: string[] = ['P · 计划', 'D · 执行', 'C · 检查', 'A · 改进', '随笔', '好的地方', '坏的地方', '经验']
+export const DIARY_ORDER: number[] = [4, 5, 6, 7, 0, 1, 2, 3]
 export const JOURNAL_INDEX = 4
 export const MAX_SCORE = 100
 
@@ -31,7 +32,7 @@ export class Diary {
   inherited?: string
   incoming?: IncomingTask[]
   day: string
-  fields: string[] = ['', '', '', '', '']
+  fields: string[] = ['', '', '', '', '', '', '', '']
   mood: string = ''
   tags: string[] = []
   favorite: boolean = false

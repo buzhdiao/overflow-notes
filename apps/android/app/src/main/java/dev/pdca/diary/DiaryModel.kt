@@ -26,6 +26,7 @@ enum class Page { Diary, Browse, Review, Books, Settings, Archive, History, Albu
 class DiaryModel(application: Application) : AndroidViewModel(application) {
     val app = application as DiaryApp
     var inputSection = -1
+    var preview by mutableStateOf<ImportPreview?>(null)
     var request: Transfer? = null
     var pending by mutableStateOf<(() -> Unit)?>(null)
     var inputDay: LocalDate = LocalDate.now()
@@ -44,6 +45,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
     private var revision = 0
     private var saved = 0
     private var snapshotAt = 0L
+    var backupStatus by mutableStateOf("")
     private var backupJob: Job? = null
     var busy by mutableStateOf(false)
     val dirty get() = saved != revision || failed
@@ -56,6 +58,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
             try {
                 val proof = withContext(app.disk) {
                     app.store.initialize()
+                    runCatching { app.store.drafts.retry() }.onFailure { say("密文草稿待恢复，请检查存储空间") }
                     app.store.get("lock", "app")
                 }
                 appLock = proof
@@ -74,7 +77,8 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
                 val raw = allDays()
                 Snapshot(raw.associateBy { it.date }, resolveDays(raw),
                     rows("weather").associateBy { it.getString("day") },
-                    listOf("font","dark","spacing","bold","auto","weather","remind","hints","idle").associateWith { setting(it) },
+                    (listOf("font","dark","spacing","bold","auto","weather","remind","hints","idle","theme","paper") +
+                        sections.indices.map { "hint$it" }).associateWith { setting(it) },
                     rows("book"), rows("review"), localFiles(app))
             }
         }
@@ -137,11 +141,25 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun queueBackup() {
-        if (data.settings["auto"] != "1") return
         backupJob?.cancel()
+        if (data.settings["auto"] != "1") { backupStatus = ""; return }
+        backupStatus = "已排队，等待写入备份"
         backupJob = app.scope.launch {
-            delay(15000)
-            runCatching { localBackup(app) }.onFailure { say("自动备份失败，请检查存储空间") }
+            for (attempt in 1..2) {
+                delay(15000)
+                if (runCatching { localBackup(app) }.isSuccess) {
+                    val files = localFiles(app)
+                    withContext(Dispatchers.Main) {
+                        data = data.copy(files = files)
+                        backupStatus = ""
+                    }
+                    break
+                }
+                withContext(Dispatchers.Main) {
+                    backupStatus = if (attempt == 1) "备份失败，15 秒后重试" else "自动备份失败，请检查存储空间"
+                    say(backupStatus)
+                }
+            }
         }
     }
 
@@ -151,11 +169,13 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
         val token = session
         viewModelScope.launch {
             try {
-                withContext(app.disk) { app.store.work() }
+                withContext(app.disk) { app.store.drafts.retry(); app.store.work() }
                 reload()
                 busy = false
                 if (session == token) done()
                 queueBackup()
+            } catch (p: ImportPreview) {
+                if (token == session && foreground) preview = p
             } catch (e: Exception) {
                 say(if (e is IllegalArgumentException || e is IllegalStateException) e.message?.take(80) ?: "操作失败"
                     else "操作失败，请检查文件、密码及存储空间")
@@ -166,6 +186,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
     fun set(name: String, value: String) = runJob { set(name, value) }
     fun hide() {
         foreground = false
+        preview = null
         session++
         if (page == Page.Private) page = Page.Diary
         if (appLock != null) locked = true
@@ -174,7 +195,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
         if (locked || !ready) return
         viewModelScope.launch {
             runCatching {
-                withContext(app.disk) { app.store.initialize() }
+                withContext(app.disk) { app.store.initialize(); app.store.drafts.retry() }
                 if (data.settings["weather"] == "1" && java.time.LocalTime.now().hour >= 1)
                     captureWeather(app)
             }
@@ -209,7 +230,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun transfer(uri: Uri?, local: File?, action: String, password: String, prefix: String,
-                 skip: Boolean, fill: Boolean) = runJob {
+                 skip: Boolean, fill: MergeOptions, confirmed: String? = null): Unit = runJob {
         val resolver = app.contentResolver
         if (action == "zip" || action == "backup") {
             val lib = library(prefix, action == "backup")
@@ -234,7 +255,13 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
                     }
                     else -> resolver.openInputStream(requireNotNull(uri))!!.use { readBackup(it, this, password) }
                 }
-                merge(lib, skip, fill)
+                val identity = lib.previewId(this)
+                val result = merge(lib, skip, fill)
+                if (confirmed == null) throw ImportPreview(result) {
+                    transfer(uri, local, action, password, prefix, skip, fill, identity + result)
+                }
+                require(identity + result == confirmed) { "内容已变化，请重新预览" }
+                result
             }
             say(report)
         }

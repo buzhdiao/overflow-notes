@@ -7,7 +7,9 @@
 | ZIP v2 | 普通日记、天气、图片 | 全部、按月或按日导出。明文，解压后打开 index.html 阅读 |
 | PDCA01 加密备份 | 日记、天气、图片、复盘、普通及加密笔记本、隐私日记 | 换机与恢复。独立密码仍需保留 |
 
-ZIP 使用 manifest.json、diary/YYYY-MM-DD.json 和 images 目录。Android 导入时按清单读取并检查大小、日期、路径与 CRC，图片重新编号。旧版单 HTML 归档请先在鸿蒙端导入再重新导出。加密备份按记录依次处理，图片以 192 KiB 分块。两端实现见 [Android Archives.kt](../apps/android/app/src/main/java/dev/pdca/diary/Archives.kt) 和 [HarmonyOS 归档模块](../apps/harmonyos/entry/src/main/ets/utils)。
+ZIP 使用 manifest.json、diary/YYYY-MM-DD.json 和 images 目录。Android 导入时按清单读取并检查大小、日期、路径与 CRC，图片重新编号。两端均可导入本应用早期单 HTML 的 ZIP，旧包缺少的字段留空。加密备份按记录依次处理，图片以 192 KiB 分块。两端实现见 [Android Archives.kt](../apps/android/app/src/main/java/dev/pdca/diary/Archives.kt) 和 [HarmonyOS 归档模块](../apps/harmonyos/entry/src/main/ets/utils)。
+
+每日记录的数组与照片栏目编号按 P、D、C、A、随笔、好的地方、坏的地方、经验存储。显示时先列随笔和三张回顾卡片。升级时保留原五栏编号，新栏使用 5、6、7。周、月、年复盘仍用四栏。旧版客户端会拒绝八栏数据，迁移前请先升级接收端。
 
 Android 合并默认保留本地已有内容。可以选择补齐空白字段。同 ID 加密笔记本或隐私区凭据冲突时默认整次回滚，用户可以选择跳过冲突区。本机删除标记优先。导入前建议先为目标设备创建独立备份。
 

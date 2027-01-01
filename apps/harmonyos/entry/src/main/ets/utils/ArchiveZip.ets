@@ -73,7 +73,7 @@ export class ArchiveZip {
         member.size > member.packed * 200 + 1048576) throw new Error('Invalid ZIP directory')
       cursor += 46
       member.name = decodeText(data.slice(cursor, cursor + nameLength))
-      if (!/^(manifest\.json|index\.html|diary\/\d{4}-\d{2}-\d{2}\.json|images\/\d{4}-\d{2}-\d{2}-[0-4]-\d+\.(jpeg|png|gif|bmp|avif|heic|webp))$/.test(member.name) ||
+      if (!/^(manifest\.json|index\.html|diary\/\d{4}-\d{2}-\d{2}\.json|images\/\d{4}-\d{2}-\d{2}-[0-7]-\d+\.(jpeg|png|gif|bmp|avif|heic|webp))$/.test(member.name) ||
         this.files.has(member.name)) throw new Error('Invalid archive path')
       cursor += nameLength
       next += 30 + nameLength + member.packed + 16

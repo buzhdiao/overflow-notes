@@ -24,7 +24,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.*
 import java.io.File
 
-class Transfer(val action: String, val password: String, val prefix: String, val skip: Boolean, val fill: Boolean)
+class Transfer(val action: String, val password: String, val prefix: String, val skip: Boolean, val fill: MergeOptions)
 class Actions(val photo: (PickVisualMediaRequest) -> Unit, val voice: (Intent) -> Unit,
               val document: (Transfer) -> Unit, val permission: (String) -> Unit)
 val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口") }
@@ -105,13 +105,21 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
     Sheet {
         CardBlock {
             Heading("数据与隐私")
+            var clean by remember { mutableStateOf(false) }
+            TextButton(onClick = { vm.runJob { vm.say(checkStorage()) } }) { Text("检查数据库和图片分块") }
+            TextButton(onClick = { clean = true }) { Text("清理未引用原图") }
+            if (clean) Ask("永久清理未引用原图？", { clean = false }, {
+                clean = false
+                vm.runJob { cleanMedia(); vm.say("清理完成") }
+            }) { Text("保留日记、历史和回收站仍在使用的图片。") }
             Button(onClick = { vm.go(Page.Archive) }) { Text("导出、备份与恢复") }
             TextButton(onClick = { gate = true }) { Text(if (vm.appLock == null) "开启应用锁" else "关闭应用锁") }
             Caption("加密笔记本离开应用时锁定，闲置时限可调整。")
-            Options(vm, "idle", "5", listOf("1","5","15"), listOf("1 分钟","5 分钟","15 分钟"))
+            Options(vm, "idle", "5", listOf("1","5","15","30","0"), listOf("1 分钟","5 分钟","15 分钟","30 分钟","关闭"))
         }
         CardBlock {
             Heading("外观与书写")
+            StyleSettings(vm)
             Options(vm, "dark", "", listOf("","0","1"), listOf("跟随系统","浅色","深色"))
             Caption("正文字号")
             Options(vm, "font", "17", listOf("14","16","17","18","20","22","24","28"))
@@ -172,6 +180,8 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
         }
         CardBlock {
             Heading("本机备份")
+            if (vm.backupStatus.isNotEmpty()) Caption(vm.backupStatus)
+            vm.data.files.firstOrNull()?.let { Caption("最近备份  " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.lastModified()))) }
             Caption("按天保留最近 7 份。卸载时会清除，换机请先创建加密备份。")
             Choice("自动备份", vm.data.settings["auto"] == "1") { vm.set("auto", if (it) "1" else "0") }
             Button(onClick = { vm.runJob { localBackup(vm.app, true) } }) { Text("立即备份到本机") }
@@ -180,14 +190,20 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
             }
         }
     }
+    vm.preview?.let { p ->
+        Ask("确认导入预览", { vm.preview = null }, { vm.preview = null; p.confirm() }) {
+            Text(p.summary)
+            Caption("确认后写入本机，取消将保留原数据。")
+        }
+    }
     if (action.isNotEmpty()) {
         var password by remember { mutableStateOf("") }
         var again by remember { mutableStateOf("") }
         var skip by remember { mutableStateOf(false) }
-        var fill by remember { mutableStateOf(false) }
+        var fill by remember { mutableStateOf(MergeOptions()) }
         val restore = action !in listOf("backup","zip")
         fun close() { action = ""; local = null }
-        Ask(if (restore) "合并到本机" else "确认导出", { close() }, {
+        Ask(if (restore) "预览合并结果" else "确认导出", { close() }, {
             if (action == "backup" && (password.length < 8 || password != again)) vm.say("请输入相同的密码，至少 8 位")
             else if (action == "fromBackup" && password.isEmpty()) vm.say("请输入备份密码")
             else {
@@ -201,7 +217,11 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
             if (action == "backup") Password(again, "再次输入密码") { again = it }
             if (restore) {
                 Caption("默认保留已有内容，导入缺少的记录。")
-                Choice("补齐同日日记中的空白项", fill) { fill = it }
+                Choice("补齐空栏目", fill.text) { fill = fill.copy(text = it) }
+                Choice("补齐未评分日记", fill.score) { fill = fill.copy(score = it) }
+                Choice("合并心情、标签和收藏", fill.metadata) { fill = fill.copy(metadata = it) }
+                Choice("按栏目补齐不重复的图片", fill.photos) { fill = fill.copy(photos = it) }
+                Choice("恢复已删除的普通日记", fill.removed) { fill = fill.copy(removed = it) }
                 if (action != "fromZip") Choice("跳过密码冲突的加密区", skip) { skip = it }
             }
         }

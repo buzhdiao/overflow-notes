@@ -84,7 +84,7 @@ export class DiaryStore {
   async read(day: string, delayed?: Map<string, PlanItem[]>, tx?: relationalStore.Transaction): Promise<Diary> {
     const entry = new Diary(day)
     const sql = `SELECT d.plan, d.action, d.review, d.improve, d.journal, d.weather, d.photos,
-        d.manual_plan, COALESCE(prev.improve, '') AS previous_action, d.score, d.is_scored, d.mood, d.tags, d.favorite, d.removed, d.plan_snapshot
+        d.manual_plan, COALESCE(prev.improve, '') AS previous_action, d.score, d.is_scored, d.mood, d.tags, d.favorite, d.removed, d.plan_snapshot, d.positives, d.negatives, d.lessons
        FROM diary d LEFT JOIN diary prev ON prev.day = ? AND prev.removed=0 WHERE d.day = ?`
     const args = [previousDay(day), day]
     const rows = tx ? await tx.querySql(sql, args) : await this.db.getStore().querySql(sql, args)
@@ -92,7 +92,8 @@ export class DiaryStore {
       if (rows.goToFirstRow()) {
         entry.planSnapshot = rows.getString(15)
         entry.loadPlan(rows.getString(0), rows.getLong(7) === 1, rows.getString(8) || entry.planSnapshot)
-        for (let i = 1; i < entry.fields.length; i++) entry.fields[i] = rows.getString(i)
+        for (let i = 1; i <= JOURNAL_INDEX; i++) entry.fields[i] = rows.getString(i)
+        for (let i = 0; i < 3; i++) entry.fields[5 + i] = rows.getString(16 + i)
         entry.score = rows.getLong(9)
         entry.scored = rows.getLong(10) === 1
         entry.mood = rows.getString(11)
@@ -129,6 +130,7 @@ export class DiaryStore {
       day: entry.day, plan: entry.manualPlan ? entry.fields[0] : '', action: entry.fields[1],
       review: entry.fields[2], improve: entry.fields[3], weather: entry.weather,
       photos: JSON.stringify(entry.photos), manual_plan: entry.manualPlan ? 1 : 0,
+      positives: entry.fields[5], negatives: entry.fields[6], lessons: entry.fields[7],
       journal: entry.fields[JOURNAL_INDEX], score: entry.score, is_scored: entry.scored || entry.score !== 0 ? 1 : 0
     }
     await this.db.getStore().insert('diary', values, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE)

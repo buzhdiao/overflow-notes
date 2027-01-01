@@ -78,7 +78,10 @@ val symbols = listOf(Icons.Default.Edit, Icons.Default.Search, Icons.Default.Che
     val ctx = LocalContext.current
     val dark = when (vm.data.settings["dark"]) { "1" -> true; "0" -> false; else -> isSystemInDarkTheme() }
     CompositionLocalProvider(LocalActions provides actions(vm)) {
-    MaterialTheme(colorScheme = if (dark) nightColors else dayColors) {
+    val scheme = remember(dark, vm.data.settings) {
+        (if (dark) nightColors else dayColors).personalize(vm.data.settings, dark)
+    }
+    MaterialTheme(colorScheme = scheme) {
         LaunchedEffect(vm.foreground, vm.locked, vm.ready) {
             if (!vm.foreground || vm.locked || !vm.ready) return@LaunchedEffect
             while (true) {
@@ -98,10 +101,12 @@ val symbols = listOf(Icons.Default.Edit, Icons.Default.Search, Icons.Default.Che
                     Text(vm.status)
                     if (vm.status.startsWith("无法")) Button(onClick = vm::start) { Text("重试") }
                 }
-                vm.locked -> Gate(vm, "app", "应用锁", vm.appLock, false) { key ->
-                    key.fill(0)
-                    vm.locked = false
-                    vm.morning()
+                vm.locked -> Box(Modifier.fillMaxSize().systemBarsPadding().windowInsetsPadding(rememberKeyboardInsets()).traceViewport()) {
+                    Gate(vm, "app", "应用锁", vm.appLock, false) { key ->
+                        key.fill(0)
+                        vm.locked = false
+                        vm.morning()
+                    }
                 }
                 else -> DiaryScaffold(vm)
             }
@@ -145,7 +150,9 @@ val symbols = listOf(Icons.Default.Edit, Icons.Default.Search, Icons.Default.Che
             }
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).imePadding()) {
+        // Scaffold and the keyboard overlap at the bottom. Reserve their union.
+        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+            .windowInsetsPadding(rememberKeyboardInsets()).traceViewport()) {
             key(vm.page, vm.date, vm.session) {
                 when (vm.page) {
                     Page.Diary -> Editor(vm)

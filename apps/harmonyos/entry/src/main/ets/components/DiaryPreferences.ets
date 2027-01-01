@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit'
 import { DiaryPalette } from '../model/DiaryPalette'
 import { DEFAULT_HINTS, savePrompts } from '../model/DiaryPrompts'
-import { DIARY_SECTIONS } from '../model/Diary'
+import { DIARY_SECTIONS, DIARY_ORDER } from '../model/Diary'
 import { configureReminder, reminderTime } from '../common/DiaryReminder'
 
 @Component
@@ -63,7 +63,7 @@ export struct DiaryPreferences {
         Divider()
         Text('日记模板').fontSize(20).fontColor(this.colors.ink)
         Text('仅在栏目为空时显示提示，不会写入正文。留空使用默认提示。').fontColor(this.colors.muted)
-        ForEach([4, 0, 1, 2, 3], (index: number) => {
+        ForEach(DIARY_ORDER, (index: number) => {
           Text(DIARY_SECTIONS[index]).fontColor(this.colors.ink)
           TextArea({ text: this.hints[index], placeholder: DEFAULT_HINTS[index] })
             .maxLength(300).constraintSize({ minHeight: 70 }).onChange((value: string) => {
