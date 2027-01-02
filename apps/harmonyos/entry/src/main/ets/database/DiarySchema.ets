@@ -21,7 +21,7 @@ export async function migrateDiary(db: relationalStore.RdbStore): Promise<void> 
   } finally {
     rows.close()
   }
-  if (version > 5) throw new Error('Unsupported diary schema')
+  if (version > 6) throw new Error('Unsupported diary schema')
   if (version < 1) {
     const notes = await columns(db, 'notes')
     if (!notes.includes('type')) await db.executeSql("ALTER TABLE notes ADD COLUMN type TEXT DEFAULT 'note'")
@@ -140,6 +140,21 @@ export async function migrateDiary(db: relationalStore.RdbStore): Promise<void> 
     } catch (_) {
       await tx.rollback()
       throw new Error('Diary reflection migration failed')
+    }
+  }
+  if (version < 6) {
+    const tx = await db.createTransaction()
+    try {
+      for (const table of ['diary', 'diary_history']) {
+        await tx.execute("ALTER TABLE " + table + " ADD COLUMN cards TEXT NOT NULL DEFAULT ''")
+        await tx.execute("ALTER TABLE " + table + " ADD COLUMN card_text TEXT NOT NULL DEFAULT ''")
+      }
+      await tx.execute('CREATE TABLE diary_card_library (part INTEGER PRIMARY KEY, content TEXT NOT NULL)')
+      await tx.execute('UPDATE diary_schema SET version=6 WHERE id=1')
+      await tx.commit()
+    } catch (_) {
+      await tx.rollback()
+      throw new Error('Diary cards migration failed')
     }
   }
 }

@@ -1,6 +1,8 @@
 package dev.pdca.diary
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.room.*
@@ -66,6 +68,12 @@ fun deviceKey(alias: String, authenticated: Boolean = false): SecretKey {
     return KeyGenerator.getInstance("AES", "AndroidKeyStore").run { init(spec.build()); generateKey() }
 }
 
+// KTX edit(commit = true) returns Unit. A failed commit must stop database creation.
+@SuppressLint("UseKtx")
+internal fun saveWrappedKey(prefs: SharedPreferences, encoded: String) {
+    check(prefs.edit().putString("db", encoded).commit()) { "数据库密钥保存失败" }
+}
+
 fun openDb(context: Context): DiaryDb {
     System.loadLibrary("sqlcipher")
     val prefs = context.getSharedPreferences("wrapped", Context.MODE_PRIVATE)
@@ -75,7 +83,7 @@ fun openDb(context: Context): DiaryDb {
         check(!context.getDatabasePath(DB_NAME).exists())
         cipher.init(Cipher.ENCRYPT_MODE, deviceKey(ALIAS))
         Secrets.random().also {
-            check(prefs.edit().putString("db", Secrets.encode(cipher.iv + cipher.doFinal(it))).commit())
+            saveWrappedKey(prefs, Secrets.encode(cipher.iv + cipher.doFinal(it)))
         }
     } else {
         val data = Secrets.decode(wrapped)
@@ -135,9 +143,10 @@ class Store(private val db: DiaryStorage) : Media {
             "trash" to trash, "value" to value))
     }
     fun save(day: Day, snapshot: Boolean = false) = transaction {
+        day.checkPhotos()
         val old = raw(day.date)
         val key = day.date.toString()
-        if (snapshot && !old.removed && (old.recorded() || old.manual || old.fields[0].isNotEmpty() || day.removed))
+        if (snapshot && !old.removed && (old.cards.isNotEmpty() || old.recorded() || old.manual || old.fields[0].isNotEmpty() || day.removed))
             remember("history", key, old.obj(), day.removed)
         put("day", key, day.obj())
         if (day.fields[3].isNotEmpty() || day.removed) {
@@ -180,15 +189,28 @@ class Store(private val db: DiaryStorage) : Media {
             if (mismatch) skipped++
             return mismatch
         }
+        require(options.diaries || options.privateDiary || options.notebooks || options.reviews) { "请选择恢复内容" }
+        require(options.startDay == null || options.endDay == null || options.startDay <= options.endDay) {
+            "结束日期不能早于开始日期"
+        }
+        val privateEntries = if (!options.privateDiary) emptyList() else lib.privateRows.drop(1).filter {
+            options.includes(LocalDate.parse(it.getString("stamp")))
+        }
         val key = lib.privateRows.firstOrNull()
-        if (key != null && !conflicts(get("private","key"), key, "encrypted")) {
-            for (row in lib.privateRows) {
+        val restoreKey = options.privateDiary &&
+            (privateEntries.isNotEmpty() || options.startDay == null && options.endDay == null)
+        if (key != null && restoreKey && !conflicts(get("private","key"), key, "encrypted")) {
+            for (row in listOf(key) + privateEntries) {
                 val stamp = row.getString("stamp")
                 if (get("private", stamp) == null && get("privateDeleted", stamp) == null) put("private", stamp, row)
             }
         }
         for (book in lib.books) {
             val uid = book.getString("id")
+            if (!options.notebooks || options.bookName.isNotBlank() && options.bookName.trim() != book.getString("name")) {
+                blocked.add(uid)
+                continue
+            }
             val local = get("book", uid)
             if (conflicts(local, book, "proof")) blocked.add(uid)
             else if (local == null) put("book", uid, book)
@@ -197,12 +219,16 @@ class Store(private val db: DiaryStorage) : Media {
             val uid = note.getString("id")
             if (note.getString("book") !in blocked && get("note", uid) == null) { put("note", uid, note); notes++ }
         }
-        for (r in lib.reviews) {
+        if (options.reviews) for (r in lib.reviews) {
             val uid = r.getString("kind") + ":" + r.getString("start")
             if (get("review", uid) == null) { put("review", uid, r); reviews++ }
         }
-        val incomingDates = lib.days.map { it.date }.toSet()
+        val incomingDates = lib.days.filter { options.diaries && options.includes(it.date) }.map { it.date }.toSet()
         for (d in lib.days) {
+            if (d.date !in incomingDates) {
+                d.photos.forEach { dao.discard(it) }
+                continue
+            }
             val date = d.date.toString()
             val local = raw(d.date)
             val prev = raw(d.date.minusDays(1))
@@ -212,7 +238,7 @@ class Store(private val db: DiaryStorage) : Media {
             val incoming = if (d.manual) d else d.copy(fields = d.fields.changed(0, mergeTasks(base, linked)),
                 incoming = linked, inherited = if (linked.isEmpty()) null else base)
             val keep = if (local.removed) !options.removed else
-                local.recorded() || local.manual || local.fields[0].isNotEmpty()
+                local.cards.isNotEmpty() || local.recorded() || local.manual || local.fields[0].isNotEmpty()
             if (keep) {
                 val merged = fillDay(local, incoming, prev, options)
                 for (name in d.photos) if (name !in merged.photos) { dao.discard(name); ignored++ } else photos++
@@ -235,7 +261,9 @@ class Store(private val db: DiaryStorage) : Media {
         val count = dao.parts(name)
         require(count > 0)
         for (part in 0 until count) write(target, part, requireNotNull(read(name, part)))
-        save(day.copy(photos = day.photos.changed(day.photos.indexOf(name), target)), true)
+        val index = day.photos.indexOf(name)
+        val moved = day.withOwners(day.layout.attachments - index)
+        save(moved.copy(photos = day.photos.changed(index, target)).revealField(section), true)
     }
 
     fun checkStorage(): String {

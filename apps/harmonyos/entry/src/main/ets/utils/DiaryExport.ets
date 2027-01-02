@@ -1,3 +1,4 @@
+import { JpegMetadata } from './JpegMetadata'
 import { DiaryFormat } from '../model/DiaryFormat'
 import { Zip, ZipDeflate, ZipPassThrough, ZipInputFile, FlateError } from 'fflate'
 import { common } from '@kit.AbilityKit'
@@ -8,7 +9,63 @@ import { photoBlocks } from '../common/DiaryPhotos'
 import { DiaryManifest } from './ArchiveZip'
 import { StoredDay } from './DiaryMerge'
 import { DiaryStore } from '../database/DiaryStore'
-import { DIARY_SECTIONS, DailyWeather, Diary, dayKey, DIARY_ORDER } from '../model/Diary'
+import { remapCardPhotos, cardPhotoOwners, DIARY_SECTIONS, DailyWeather, Diary, dayKey, DIARY_ORDER, StoredCards, StoredCardItem, StoredCardValue } from '../model/Diary'
+
+export class DiaryExportOptions {
+  photos: boolean = true
+  stripExif: boolean = false
+  location: boolean = true
+  weather: boolean = true
+  tags: boolean = true
+  mood: boolean = true
+  score: boolean = true
+  cards: boolean = true
+  favorite: boolean = true
+  sections: boolean[] = DIARY_SECTIONS.map(() => true)
+}
+
+// 只处理本次从库中新读出的对象。图片、可读页和机器可读档使用同一套筛选规则。
+function filterDay(entry: Diary, observation: DailyWeather | null, options: DiaryExportOptions): StoredDay {
+  if (!options.score) {
+    entry.scored = false
+    entry.score = 0
+  }
+  if (!options.tags) entry.tags = []
+  if (!options.mood) entry.mood = ''
+  if (!options.favorite) entry.favorite = false
+  if (!options.weather || !options.location) {
+    // 旧版天气文本可能直接拼接了地名。隐藏地点时只保留结构化气象摘要。
+    entry.weather = options.weather && observation ? observation.description() : ''
+    observation = null
+  }
+  const owners = cardPhotoOwners(entry.cards)
+  const indices: number[] = []
+  entry.photos = entry.photos.filter((name: string, index: number) => {
+    if (!/^[0-7]_/.test(name)) throw new Error('Invalid image reference')
+    if (!options.photos || !(owners.has(index) ? options.cards : options.sections[Number(name[0])])) return false
+    indices.push(index)
+    return true
+  })
+  entry.cards = options.cards ? remapCardPhotos(entry.cards, indices) : ''
+  if (entry.cards && options.sections.includes(false)) {
+    const cards = JSON.parse(entry.cards) as StoredCards
+    cards.template.items = cards.template.items.filter((item: StoredCardItem) =>
+      item.id.startsWith('c-') || options.sections[Number(item.id)])
+    entry.cards = JSON.stringify(cards)
+  }
+  for (let i = 0; i < entry.fields.length; i++) {
+    if (!options.sections[i]) entry.fields[i] = ''
+  }
+  // 隐藏 A 也要排除下一天自动 P 的来源文本。隐藏 P 时避免导入后自动重新生成。
+  if (!options.sections[0] || (!options.sections[3] && !entry.manualPlan)) {
+    entry.fields[0] = ''
+    entry.planSnapshot = ''
+    entry.inherited = undefined
+    entry.incoming = undefined
+    if (!options.sections[0]) entry.manualPlan = true
+  }
+  return { entry: entry, observation: observation }
+}
 
 const HEAD = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -123,25 +180,33 @@ class DiaryWriter {
     await this.drain()
   }
 
-  async day(entry: Diary, observation: DailyWeather | null): Promise<void> {
+  async day(entry: Diary, observation: DailyWeather | null, stripExif: boolean): Promise<void> {
     const paths: string[] = []
     const original = entry.photos
+    const indices: number[] = []
     for (let i = 0; i < original.length; i++) {
       const name = original[i]
       if (!/^[0-7]_/.test(name)) throw new Error('Invalid photo section')
+      const cleaner = stripExif ? new JpegMetadata() : null
       let image = new ZipPassThrough('')
       let first = true
       const count = await photoBlocks(name, async (bytes: Uint8Array) => {
         if (first) {
-          const path = 'images/' + entry.day + '-' + name[0] + '-' + i + '.' + imageType(bytes)
+          const path = 'images/' + entry.day + '-' + name[0] + '-' + i + '.' + (cleaner ? 'jpeg' : imageType(bytes))
+          indices.push(i)
           paths.push(path)
           image = new ZipPassThrough(path)
           this.add(image)
           first = false
         }
-        image.push(bytes)
+        const output = cleaner ? cleaner.push(bytes) : bytes
+        if (output.length) image.push(output)
         await this.drain()
+      }).catch((error: Error) => {
+        if (cleaner && String(error).includes('Incomplete photo')) throw new Error('Unsupported EXIF')
+        throw error
       })
+      if (cleaner) cleaner.finish()
       if (!count) {
         this.missing++
       } else {
@@ -149,40 +214,65 @@ class DiaryWriter {
         await this.drain()
       }
     }
-    this.paths.set(entry.day, paths)
+    // 可读页二次读取仍使用原下标；结构化档只保留存在的文件。
+    const slots = original.map(() => '')
+    for (let i = 0; i < indices.length; i++) slots[indices[i]] = paths[i]
+    this.paths.set(entry.day, slots)
+    entry.cards = remapCardPhotos(entry.cards, indices)
     entry.photos = paths
     const record: StoredDay = { entry: entry, observation: observation, missing: original.length - paths.length }
     await this.metadata('diary/' + entry.day + '.json', JSON.stringify(record))
   }
 
-  async article(entry: Diary, weather: DailyWeather | null): Promise<void> {
-    await this.write('<article><h2>' + escapeDiary(entry.day) + '</h2><small>' +
-      escapeDiary(weatherLine(entry, weather)) + '</small>' +
-      (entry.scored && entry.score === 0 ? '<p data-scored="1">' : '<p>') +
-      '每日分数：' + (entry.scored || entry.score !== 0 ? entry.score + ' 分' : '未评分') + '</p>')
+  async article(entry: Diary, weather: DailyWeather | null, options: DiaryExportOptions): Promise<void> {
+    await this.write('<article><h2>' + escapeDiary(entry.day) + '</h2>')
+    if (options.weather) await this.write('<small>' + escapeDiary(weatherLine(entry, weather)) + '</small>')
+    if (options.score) {
+      await this.write((entry.scored && entry.score === 0 ? '<p data-scored="1">' : '<p>') +
+        '每日分数：' + (entry.scored || entry.score !== 0 ? entry.score + ' 分' : '未评分') + '</p>')
+    }
     const paths = this.paths.get(entry.day) || []
+    const owners = cardPhotoOwners(entry.cards)
     const labels = (entry.favorite ? '★ 收藏  ' : '') + entry.mood + ' ' + entry.tags.join(' · ')
     if (labels.trim()) await this.write('<small>' + escapeDiary(labels) + '</small>')
+    if (entry.cards) {
+      const cards = JSON.parse(entry.cards) as StoredCards
+      await this.write('<small>模板 · ' + escapeDiary(cards.template.name) + '</small>')
+      for (const item of cards.template.items) {
+        const value = cards.values.find((field: StoredCardValue) => field.id === item.id)
+        const pictures = paths.filter((path: string, index: number) => !!path && owners.get(index) === item.id)
+        if (!value?.text && !pictures.length) continue
+        await this.write('<h3>' + escapeDiary(item.title) + '</h3>')
+        if (value?.text) await this.write('<p>' + escapeDiary(value.text + (item.unit ? ' ' + item.unit : '')) + '</p>')
+        for (const picture of pictures) await this.write('<img loading="lazy" alt="卡片图片" src="' + picture + '">')
+      }
+    }
     for (const index of DIARY_ORDER) {
+      if (!options.sections[index]) continue
       const inherited = index === 0 && !entry.manualPlan && entry.fields[0].length > 0
       const origin = entry.incoming?.length ? (entry.inherited ? '来自前一天的改进和延期事项' : '来自延期事项') :
         '来自前一天的改进'
       await this.write('<h3>' + DIARY_SECTIONS[index] + '</h3>' +
         (inherited ? '<small>' + origin + '</small>' : '') +
         '<p>' + (entry.fields[index] ? escapeDiary(entry.fields[index]).replace(/^—$/, '&#8212;') : '—') + '</p>')
-      for (const path of paths) {
-        if (path.startsWith('images/' + entry.day + '-' + index + '-')) {
+      for (let i = 0; i < paths.length; i++) {
+        const path = paths[i]
+        if (!owners.has(i) && path.startsWith('images/' + entry.day + '-' + index + '-')) {
           await this.write('<img loading="lazy" alt="日记图片" src="' + path + '">')
         }
       }
     }
-    if (paths.length < entry.photos.length) await this.write('<small>部分原图不可用</small>')
+    if (paths.includes('')) await this.write('<small>部分原图不可用</small>')
     await this.write('</article>')
   }
 }
 
 export async function exportDiary(context: common.UIAbilityContext, store: DiaryStore,
-  prefix: string, progress: (status: string) => void, format: DiaryFormat = new DiaryFormat()): Promise<string> {
+  prefix: string, progress: (status: string) => void, format: DiaryFormat = new DiaryFormat(),
+  selection: DiaryExportOptions = new DiaryExportOptions()): Promise<string> {
+  const filter = JSON.parse(JSON.stringify(selection)) as DiaryExportOptions
+  if (filter.sections.length !== DIARY_SECTIONS.length ||
+    filter.sections.some((selected: boolean) => typeof selected !== 'boolean')) throw new Error('Invalid section selection')
   const days = await store.exportDays(prefix)
   if (days.length === 0) return '该范围没有日记'
   progress('选择保存位置')
@@ -199,7 +289,8 @@ export async function exportDiary(context: common.UIAbilityContext, store: Diary
     await writer.metadata('manifest.json', JSON.stringify(manifest))
     for (let i = 0; i < days.length; i++) {
       progress('导出 ' + (i + 1) + '/' + days.length)
-      await writer.day(await store.read(days[i], delayed), await store.observation(days[i]))
+      const day = filterDay(await store.read(days[i], delayed), await store.observation(days[i]), filter)
+      await writer.day(day.entry, day.observation, filter.stripExif)
     }
     const style = format.copy()
     const rule = ':root{--paper:' + style.paper + ';--size:' + style.size + 'px;--spacing:' +
@@ -208,7 +299,8 @@ export async function exportDiary(context: common.UIAbilityContext, store: Diary
       ' · ' + days.length + ' 天</small>')
     for (let i = 0; i < days.length; i++) {
       progress('生成阅读页 ' + (i + 1) + '/' + days.length)
-      await writer.article(await store.read(days[i], delayed), await store.observation(days[i]))
+      const day = filterDay(await store.read(days[i], delayed), await store.observation(days[i]), filter)
+      await writer.article(day.entry, day.observation, filter)
     }
     await writer.write('</body></html>')
     await writer.finish()

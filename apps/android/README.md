@@ -2,6 +2,12 @@
 
 原生 Kotlin 与 Jetpack Compose，支持 Android 9 及以上。和鸿蒙版共用[归档格式](../../shared/format.md)。两端各自保存数据，通过文件手动迁移。
 
+## 卡片与模板
+
+在「日记 → 模板」或「设置 → 卡片与模板」选择预设、组合卡片、配置日期规则。每天首次填写时保存布局快照。设置中还可启用应用闲置锁定，选择 1、5、15 或 30 分钟。
+
+[查看模板、私密卡片、筛选导出和选择性恢复指南](../../shared/cards.md)
+
 ## 试用与安装
 
 在 GitHub Actions 的 Android APK 工作流中，打开成功运行，下载 PDCA-Android-debug 并解压。将 APK 传到手机，使用系统安装器打开。调试版包名为 `com.weike.overflownotes.debug`。调试签名仅用于测试。正式分发前需要正式签名、调整版本号、完成隐私与权限审查和真机验收。
@@ -13,7 +19,7 @@ master 使用仓库 Secret `ANDROID_DEBUG_KEYSTORE_B64` 在打包后签名，缺
 ## 已实现
 
 - 每天自动建档，前后翻页、选日期补写。分数默认显示 0，主动确认的零分计入均分。随笔后依次是「好的地方」「坏的地方」「经验」和四个 PDCA 栏目。点栏目标题可以折叠或展开，左右滑动日期可以翻页。支持心情、标签、收藏、时间、图片和调用系统中文语音识别。
-- 前一天 A 自动带入 P，编辑或清空后独立保存。任务草稿按日保存，回车添加。任务可勾选、延期、填写放弃原因，未完成项可逐项或全部转入 A。周、月、年复盘支持上期改进对照、字数和任务汇总。在计划中按 Markdown 待办格式输入目标，可从年计划逐级选到日计划。
+- 前一天 A 自动带入 P，编辑或清空后独立保存。任务草稿按日保存，回车添加。任务可勾选、延期、填写放弃原因，未完成项可逐项或全部转入 A。周、月、季度、年复盘支持上期改进对照、字数和任务汇总。在计划中按 Markdown 待办格式输入目标，可从年计划逐级选到日计划。
 - 回顾页有月历、连续记录天数、往年今天、评分趋势和分布。支持按栏目、图片、收藏筛选和搜索天气、地点及普通笔记。图片可连续浏览、移动到其他栏目。日记恢复前可查看差异。
 - 可调整字号、粗体、行距、深色、纸张和各栏提示。除原有松绿色外，新增鸿蒙端的 27 套配色。普通和加密笔记本支持编辑、基础 Markdown 预览、历史和回收站。
 - 修改加密笔记本或隐私日记密码需验证原密码，会同时更新历史和回收站。改密后请重新设置笔记本生物识别并创建新备份。写入前会暂存密文草稿，失败后重试。空间耗尽时未能落盘的草稿仍可能丢失。隐私日记删除后默认阻止旧备份恢复，可在相应日期解锁后进入历史与回收站解除限制。
@@ -24,7 +30,7 @@ master 使用仓库 Secret `ANDROID_DEBUG_KEYSTORE_B64` 在打包后签名，缺
 
 ## 构建与测试
 
-准备 JDK 17、Android SDK Platform 35 和 Build Tools 35.0.0，设置 ANDROID_HOME。仓库根目录执行以下命令，跨端测试还需要 Node.js 22.13 以上。
+准备 JDK 17、Android SDK Platform 36 和 Build Tools 35.0.0，设置 ANDROID_HOME。仓库根目录执行以下命令，跨端测试还需要 Node.js 22.13 以上。
 
 ```bash
 npm ci --prefix tests --ignore-scripts
@@ -32,6 +38,10 @@ tests/android-interop.sh :app:assembleDebug :app:bundleRelease :app:lintDebug
 ```
 
 也可在本目录运行 `./gradlew :app:assembleDebug`。APK 输出到 `app/build/outputs/apk/debug/app-debug.apk`。未签名的发布包位于 `app/build/outputs/bundle/release/app-release.aab`，用于后续签名和分发。
+
+### SQLCipher 升级检查
+
+从仓库根目录运行 `python3 tests/sqlcipher-upgrade.py /path/to/old/libsqlcipher.so /path/to/new/libsqlcipher.so`，传入由对应版本源代码编译的宿主机动态库。脚本使用临时目录、随机二进制密钥和 Room 导出的版本 1 表结构，检查旧库创建、新库读写、再次打开及完整性。此检查不使用个人数据。Android Keystore 和 Room 的升级安装仍需设备验收。
 
 ## 验收范围
 

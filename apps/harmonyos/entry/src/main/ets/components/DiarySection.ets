@@ -8,6 +8,9 @@ import { Checklist } from './Checklist'
 @Component
 export struct DiarySection {
   @StorageProp('diaryPalette') colors: DiaryPalette = new DiaryPalette()
+  cardTitle: string = ''
+  cardHeight: string = 'normal'
+  cardTint: string = ''
   day: string = ''
   index: number = 0
   @Prop text: string
@@ -47,8 +50,8 @@ export struct DiarySection {
   section(index: number) {
     Column({ space: 6 }) {
       Row({ space: 6 }) {
-        Text((this.collapsed ? '▸ ' : '▾ ') + DIARY_SECTIONS[index])
-          .fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.colors.accent).layoutWeight(1)
+        Text((this.collapsed ? '▸ ' : '▾ ') + (this.cardTitle || DIARY_SECTIONS[index]))
+          .fontSize(16).fontWeight(FontWeight.Bold).fontColor(this.cardTint || this.colors.accent).layoutWeight(1)
           .onClick(() => {
             if (this.listening < 0) this.toggle()
           })
@@ -87,7 +90,7 @@ export struct DiarySection {
       Text('来自前一天的改进或延期事项，编辑后独立保存').fontSize(13).fontColor(this.colors.muted)
     }
     TextArea({ text: this.text, placeholder: this.hint })
-      .width('100%').constraintSize({ minHeight: '88vp', maxHeight: '440vp' })
+      .width('100%').constraintSize({ minHeight: this.cardHeight === 'compact' ? 40 : this.cardHeight === 'tall' ? 180 : 88, maxHeight: '440vp' })
       .onFocus(() => { this.onEditorFocus(true) }).onBlur(() => { this.onEditorFocus(false) })
       .padding(0).backgroundColor(Color.Transparent)
       .fontSize(this.format.size).fontColor(this.colors.ink).placeholderColor(this.colors.muted)

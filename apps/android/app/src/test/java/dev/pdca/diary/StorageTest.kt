@@ -35,6 +35,30 @@ class StorageTest {
     private val stamp = "2026-12-30"
     private val date = LocalDate.parse(stamp)
 
+    @Test fun restoreSelectionDoesNotWriteUnselectedPicturesOrCredentials() {
+        val older = date.minusDays(1)
+        store.write("4_skip", 0, byteArrayOf(9))
+        store.put("private", "key", json("salt" to "existing","encrypted" to "key"))
+        val lib = Library(mutableListOf(Day(older, photos = listOf("4_skip")), Day(date).edit(4,"目标日期")))
+        lib.privateRows.add(json("stamp" to "key","salt" to "incoming","encrypted" to "other"))
+        lib.privateRows.add(json("stamp" to older.toString(),"encrypted" to "skip"))
+        lib.reviews.add(json("kind" to "year","start" to "2026-01-01"))
+        for (name in listOf("工作","生活")) {
+            lib.books.add(json("id" to name,"name" to name,"salt" to "","proof" to ""))
+            lib.notes.add(json("id" to name,"book" to name))
+        }
+        store.merge(lib, false, MergeOptions(startDay = date, bookName = "生活", reviews = false))
+        assertTrue(db.names().isEmpty())
+        assertNull(store.get("day", older.toString()))
+        assertEquals("目标日期", store.raw(date).fields[4])
+        assertEquals("existing",store.get("private","key")!!.getString("salt"))
+        assertNull(store.get("private",older.toString()))
+        assertTrue(store.rows("review").isEmpty())
+        assertEquals("生活", store.rows("note").single().getString("book"))
+        assertEquals("生活", store.rows("book").single().getString("name"))
+        assertThrows(Exception::class.java) { store.merge(lib, true, MergeOptions(startDay = date, endDay = older)) }
+    }
+
     @Test fun previewAndPhotoMovesPreserveVersions() {
         store.write("7_original", 0, byteArrayOf(1))
         store.save(Day(date, score = 0, photos = listOf("7_original")).edit(5,"本地"))

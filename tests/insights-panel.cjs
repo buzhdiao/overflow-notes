@@ -17,13 +17,19 @@ const checklist = read('components/Checklist')
   .split('struct Checklist {')[1]
   .split('  @Builder')[0]
   .replace(/@(State|Prop|StorageProp\([^)]*\)) /g, '')
+const layoutEditor = read('components/ReviewLayoutEditor')
+  .split('  build()')[0]
+  .replace(/@Component/g, '')
+  .replace('struct ReviewLayoutEditor', 'class ReviewLayoutEditor')
+  .replace(/@(State|StorageProp\([^)]*\)) /g, '')
 const source = [
   read('model/Diary'),
   read('model/Tasks'),
   read('model/Insights'),
   prefix + '}',
   'class Checklist {' + checklist + '}',
-  'return {InsightsPanel, Checklist}',
+  layoutEditor + '}',
+  'return {InsightsPanel, Checklist, ReviewLayoutEditor}',
 ].join('\n')
 const output = ts.transpileModule(source, {
   reportDiagnostics: true,
@@ -32,14 +38,32 @@ const output = ts.transpileModule(source, {
 assert.deepEqual(output.diagnostics, [])
 class Stub {}
 let backups = 0
-const { InsightsPanel: Panel, Checklist } = new Function(
-  'InsightsStore',
-  'DiaryPalette',
-  'Scroller',
-  'queueBackup',
-  output.outputText,
-)(Stub, Stub, Stub, () => backups++)
+const {
+  InsightsPanel: Panel,
+  Checklist,
+  ReviewLayoutEditor,
+} = new Function('InsightsStore', 'DiaryPalette', 'Scroller', 'queueBackup', output.outputText)(
+  Stub,
+  Stub,
+  Stub,
+  () => backups++,
+)
 ;(async () => {
+  const editor = new ReviewLayoutEditor()
+  editor.aboutToAppear()
+  editor.move(3, -1)
+  editor.toggle('6')
+  editor.toggle('c-energy')
+  editor.draft.titles[2] = '我的检查'
+  assert.deepEqual(editor.draft.order, [0, 1, 3, 2])
+  assert.deepEqual(editor.source.order, [0, 1, 2, 3])
+  assert(editor.source.sources.includes('6'))
+  assert(!editor.draft.sources.includes('6'))
+  assert(editor.draft.sources.includes('c-energy'))
+  assert.notEqual(editor.source.titles[2], editor.draft.titles[2])
+  editor.draft.titles[0] = ''
+  await editor.save()
+  assert.match(editor.error, /栏目填写名称/)
   const panel = new Panel()
   let returned = false,
     pending,
@@ -90,6 +114,8 @@ const { InsightsPanel: Panel, Checklist } = new Function(
   }
   assert.equal(await panel.flush(), false)
   const rebuilt = new Panel()
+  rebuilt.store.layout = async () => rebuilt.reviewLayout
+  rebuilt.store.reviewSources = async () => rebuilt.material
   let calls = 0
   rebuilt.store.summaries = async () => {
     calls++
@@ -104,6 +130,21 @@ const { InsightsPanel: Panel, Checklist } = new Function(
   rebuilt.store.save = async () => {}
   assert.equal(await rebuilt.flush(), true)
   assert.equal(backups, 4)
+  await rebuilt.configureReview()
+  assert(rebuilt.configuring)
+  rebuilt.store.saveLayout = async () => {
+    throw Error('full')
+  }
+  assert.equal(await rebuilt.saveLayout(rebuilt.reviewLayout), false)
+  assert(rebuilt.configuring)
+  rebuilt.store.saveLayout = async () => {}
+  assert.equal(await rebuilt.saveLayout(rebuilt.reviewLayout), true)
+  assert(!rebuilt.configuring)
+  rebuilt.tab = 'review'
+  rebuilt.kind = 'quarter'
+  rebuilt.anchor = '2024-12-31'
+  assert.equal(rebuilt.step(1), '2025-01-01')
+  assert.match(rebuilt.label(), /第 4 季度/)
   await rebuilt.prepare('stats', '2023-12-31', 'week')
   assert.equal(calls, 2)
   const list = new Checklist()

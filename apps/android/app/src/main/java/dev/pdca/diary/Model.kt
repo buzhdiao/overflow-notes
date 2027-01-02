@@ -31,15 +31,21 @@ data class Day(
     val weather: String = "",
     val removed: Boolean = false,
     val incoming: List<Incoming> = emptyList(),
-    val inherited: String? = null
+    val inherited: String? = null,
+    val cards: String = ""
 ) {
+    val layout by lazy { parseDayLayout(cards) }
+    fun checkPhotos() {
+        for (index in layout.attachments.keys) require(photos.getOrNull(index)?.startsWith("4_") == true)
+    }
     fun edit(index: Int, text: String) = copy(fields = fields.changed(index, text), manual = manual || index == 0,
         incoming = if (index == 0) emptyList() else incoming, inherited = if (index == 0) null else inherited)
     fun recorded() = !removed && (score != null || mood.isNotBlank() || tags.isNotEmpty() || favorite ||
-        photos.isNotEmpty() || fields.drop(if (manual) 0 else 1).any { it.isNotBlank() })
+        photos.isNotEmpty() || layout.custom.any { it.text.isNotBlank() } || fields.drop(if (manual) 0 else 1).any { it.isNotBlank() })
     fun obj() = json("day" to date.toString(), "fields" to fields, "score" to (score ?: 0),
         "scored" to (score != null), "manualPlan" to manual, "mood" to mood, "tags" to tags,
         "favorite" to favorite, "photos" to photos, "weather" to weather, "removed" to removed).apply {
+        if (cards.isNotEmpty()) put("cards", cards)
         if (incoming.isNotEmpty()) {
             put("inherited", inherited.orEmpty())
             put("incoming", JSONArray(incoming.map { json("source" to it.source.toString(), "raw" to it.raw) }))
@@ -52,7 +58,7 @@ data class Day(
             require(o.get("manualPlan") is Boolean)
             for (flag in listOf("scored", "favorite", "removed")) require(!o.has(flag) || o.get(flag) is Boolean)
             for (field in listOf("tags", "photos", "incoming")) require(!o.has(field) || o.get(field) is JSONArray)
-            for (field in listOf("mood", "weather")) require(!o.has(field) || o.get(field) is String)
+            for (field in listOf("mood", "weather", "cards")) require(!o.has(field) || o.get(field) is String)
             val fields = o.getJSONArray("fields").strings().let { if (it.size in 4..5) it + List(sections.size - it.size) { "" } else it }
             require(fields.size == sections.size)
             val value = o.optInt("score", 0)
@@ -69,7 +75,7 @@ data class Day(
             if (base != null) require(mergeTasks(base, incoming) == fields[0])
             return Day(date, fields, value.takeIf { o.optBoolean("scored", value != 0) },
                 o.getBoolean("manualPlan"), o.optString("mood"), o.list("tags"), o.optBoolean("favorite"),
-                o.list("photos"), o.optString("weather"), o.optBoolean("removed"), incoming, base)
+                o.list("photos"), o.optString("weather"), o.optBoolean("removed"), incoming, base, o.optString("cards")).also { it.layout }
         }
     }
 }

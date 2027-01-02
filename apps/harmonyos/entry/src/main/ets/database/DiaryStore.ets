@@ -1,7 +1,7 @@
 import { appendTask, PlanItem } from '../model/Tasks'
 import { deferredRange } from './DeferredPlan'
 import { relationalStore } from '@kit.ArkData'
-import { JOURNAL_INDEX, Diary, DailyWeather, dayKey, localDay, previousDay } from '../model/Diary'
+import { storedCardText, validCards, validCardLibrary, JOURNAL_INDEX, Diary, DailyWeather, dayKey, localDay, previousDay } from '../model/Diary'
 import { DatabaseHelper } from './DatabaseHelper'
 
 export class DiaryStore {
@@ -9,6 +9,44 @@ export class DiaryStore {
 
   async open(context: Context): Promise<void> {
     await this.db.initialize(context)
+  }
+
+  // 模板库仅存放在本机加密库。分段读写以避开结果集单行限制。
+  async loadCardLibrary(): Promise<string> {
+    const rows = await this.db.getStore().querySql('SELECT part,content FROM diary_card_library ORDER BY part')
+    const parts: string[] = []
+    try {
+      while (rows.goToNextRow()) {
+        if (rows.getLong(0) !== parts.length) throw new Error('Incomplete card library')
+        parts.push(rows.getString(1))
+      }
+    } finally {
+      rows.close()
+    }
+    const value = parts.join('')
+    if (!validCardLibrary(value)) throw new Error('Invalid card library')
+    return value
+  }
+
+  async saveCardLibrary(value: string): Promise<void> {
+    if (!validCardLibrary(value)) throw new Error('Invalid card library')
+    const tx = await this.db.getStore().createTransaction()
+    try {
+      await tx.execute('DELETE FROM diary_card_library')
+      let offset = 0
+      let part = 0
+      while (offset < value.length) {
+        let end = Math.min(offset + 65536, value.length)
+        const code = value.charCodeAt(end - 1)
+        if (end < value.length && code >= 0xD800 && code <= 0xDBFF) end--
+        await tx.execute('INSERT INTO diary_card_library VALUES (?,?)', [part++, value.slice(offset, end)])
+        offset = end
+      }
+      await tx.commit()
+    } catch (_) {
+      await tx.rollback()
+      throw new Error('Card library save failed')
+    }
   }
 
   async ensureDay(day: string): Promise<void> {
@@ -84,12 +122,13 @@ export class DiaryStore {
   async read(day: string, delayed?: Map<string, PlanItem[]>, tx?: relationalStore.Transaction): Promise<Diary> {
     const entry = new Diary(day)
     const sql = `SELECT d.plan, d.action, d.review, d.improve, d.journal, d.weather, d.photos,
-        d.manual_plan, COALESCE(prev.improve, '') AS previous_action, d.score, d.is_scored, d.mood, d.tags, d.favorite, d.removed, d.plan_snapshot, d.positives, d.negatives, d.lessons
+        d.manual_plan, COALESCE(prev.improve, '') AS previous_action, d.score, d.is_scored, d.mood, d.tags, d.favorite, d.removed, d.plan_snapshot, d.positives, d.negatives, d.lessons, d.cards
        FROM diary d LEFT JOIN diary prev ON prev.day = ? AND prev.removed=0 WHERE d.day = ?`
     const args = [previousDay(day), day]
     const rows = tx ? await tx.querySql(sql, args) : await this.db.getStore().querySql(sql, args)
     try {
       if (rows.goToFirstRow()) {
+        entry.cards = rows.getString(19)
         entry.planSnapshot = rows.getString(15)
         entry.loadPlan(rows.getString(0), rows.getLong(7) === 1, rows.getString(8) || entry.planSnapshot)
         for (let i = 1; i <= JOURNAL_INDEX; i++) entry.fields[i] = rows.getString(i)
@@ -102,6 +141,7 @@ export class DiaryStore {
         entry.removed = rows.getLong(14) === 1
         entry.weather = rows.getString(5)
         entry.photos = JSON.parse(rows.getString(6)) as string[]
+        if (!validCards(entry.cards, entry.photos)) throw new Error('Invalid card snapshot')
       }
     } finally {
       rows.close()
@@ -123,10 +163,11 @@ export class DiaryStore {
   }
 
   async save(entry: Diary): Promise<void> {
+    if (!validCards(entry.cards, entry.photos)) throw new Error('Invalid card snapshot')
     const values: relationalStore.ValuesBucket = {
       // 自动计划在读取时从前一天推导，补写或修改 A 后仍能同步。
       plan_snapshot: entry.manualPlan ? '' : entry.planSnapshot,
-      mood: entry.mood, tags: JSON.stringify(entry.tags), favorite: entry.favorite ? 1 : 0, removed: 0,
+      cards: entry.cards, card_text: storedCardText(entry.cards), mood: entry.mood, tags: JSON.stringify(entry.tags), favorite: entry.favorite ? 1 : 0, removed: 0,
       day: entry.day, plan: entry.manualPlan ? entry.fields[0] : '', action: entry.fields[1],
       review: entry.fields[2], improve: entry.fields[3], weather: entry.weather,
       photos: JSON.stringify(entry.photos), manual_plan: entry.manualPlan ? 1 : 0,

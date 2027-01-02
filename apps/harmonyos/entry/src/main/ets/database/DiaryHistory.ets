@@ -1,17 +1,28 @@
 import { deferredPlan } from './DeferredPlan'
-import { Diary, DIARY_SECTIONS, DIARY_ORDER } from '../model/Diary'
+import { Diary, validCards, storedCardText, StoredCards, StoredCardValue, DIARY_SECTIONS, DIARY_ORDER } from '../model/Diary'
 import { DiaryStore } from './DiaryStore'
 import { relationalStore } from '@kit.ArkData'
 import { DatabaseHelper } from './DatabaseHelper'
 
-const CONTENT = 'plan, action, review, improve, weather, photos, manual_plan, journal, score, is_scored, mood, tags, favorite, plan_snapshot, positives, negatives, lessons'
+const CONTENT = 'plan, action, review, improve, weather, photos, manual_plan, journal, score, is_scored, mood, tags, favorite, plan_snapshot, positives, negatives, lessons, cards, card_text'
 const SAVE_STATE = `INSERT INTO diary_history (recorded,removed,day,${CONTENT})
       SELECT ?,?,day,${CONTENT} FROM diary WHERE day=? AND removed=0`
 // 主动清空和恢复要保留自动继承状态。仅定时快照忽略空白模板。
 const SNAPSHOT = SAVE_STATE + ` AND
-      (plan_snapshot<>'' OR mood<>'' OR tags<>'[]' OR favorite=1 OR plan<>'' OR action<>'' OR review<>'' OR improve<>'' OR journal<>'' OR positives<>'' OR negatives<>'' OR lessons<>'' OR weather<>'' OR
+      (cards<>'' OR plan_snapshot<>'' OR mood<>'' OR tags<>'[]' OR favorite=1 OR plan<>'' OR action<>'' OR review<>'' OR improve<>'' OR journal<>'' OR positives<>'' OR negatives<>'' OR lessons<>'' OR weather<>'' OR
        photos<>'[]' OR is_scored=1 OR manual_plan=1)`
 const MONTH = 30 * 86400000
+
+function describeCards(value: string): string {
+  if (!value) return '默认布局'
+  const data = JSON.parse(value) as StoredCards
+  const summary = [data.template.name + ' · 版本 ' + data.template.version]
+  for (const item of data.template.items) {
+    const content = data.values.find((field: StoredCardValue) => field.id === item.id)
+    if (content) summary.push(item.title + '：' + content.text + (item.unit || ''))
+  }
+  return summary.join('\n')
+}
 
 export class Revision {
   id: number = 0
@@ -51,7 +62,7 @@ export class DiaryHistory {
       await tx.execute(current.hasContent() ? SAVE_STATE : SNAPSHOT, [Date.now(), 1, day])
       await tx.execute('DELETE FROM diary_task_drafts WHERE scope=?', ['day:' + day])
       await tx.execute(`UPDATE diary SET plan='', action='', review='', improve='', journal='', positives='', negatives='', lessons='', weather='',
-        photos='[]', plan_snapshot='', mood='', tags='[]', favorite=0, removed=1, manual_plan=1, score=0, is_scored=0 WHERE day=?`, [day])
+        photos='[]', cards='', card_text='', plan_snapshot='', mood='', tags='[]', favorite=0, removed=1, manual_plan=1, score=0, is_scored=0 WHERE day=?`, [day])
       await tx.commit()
     } catch (_) {
       await tx.rollback()
@@ -61,7 +72,8 @@ export class DiaryHistory {
 
   async list(day: string, trash: boolean, before: number = 0): Promise<Revision[]> {
     const rows = await this.db.querySql(`SELECT id,day,recorded,removed,
-      substr(trim(journal||' '||positives||' '||negatives||' '||lessons||' '||plan||' '||action||' '||review||' '||improve),1,60)
+      COALESCE(NULLIF(substr(trim(journal||' '||positives||' '||negatives||' '||lessons||' '||card_text||' '||plan||' '||action||' '||review||' '||improve),1,60),''),
+        CASE WHEN cards<>'' THEN '卡片记录' ELSE '' END)
       FROM diary_history WHERE recorded>=? AND (?=0 OR id<?) AND
       ((?=1 AND removed=1) OR (?=0 AND removed=0 AND day=?)) ORDER BY id DESC LIMIT 30`,
       [Date.now() - MONTH, before, before, trash ? 1 : 0, trash ? 1 : 0, day])
@@ -94,8 +106,9 @@ export class DiaryHistory {
       for (let i = 0; i < 4; i++) before.fields[i] = rows.getString(i)
       before.fields[4] = rows.getString(7)
       for (let i = 0; i < 3; i++) before.fields[5 + i] = rows.getString(14 + i)
+      before.cards = rows.getString(17)
       before.weather = rows.getString(4)
-      before.loadPlan(rows.getString(0), rows.getLong(6) === 1, rows.getString(17) || rows.getString(13))
+      before.loadPlan(rows.getString(0), rows.getLong(6) === 1, rows.getString(19) || rows.getString(13))
       before.photos = JSON.parse(rows.getString(5)) as string[]
       before.score = rows.getLong(8)
       before.scored = rows.getLong(9) === 1
@@ -116,6 +129,11 @@ export class DiaryHistory {
     }
     diff.push(new RevisionDifference('每日分数', current.scored ? String(current.score) : '未评分',
       before.scored ? String(before.score) : '未评分'))
+    if (current.cards !== before.cards) {
+      const now = describeCards(current.cards)
+      const then = describeCards(before.cards)
+      diff.push(new RevisionDifference('模板与卡片', now, then === now ? then + '（布局设置不同）' : then))
+    }
     diff.push(new RevisionDifference('心情', current.mood, before.mood))
     diff.push(new RevisionDifference('标签', current.tags.join('、'), before.tags.join('、')))
     diff.push(new RevisionDifference('收藏', current.favorite ? '是' : '否', before.favorite ? '是' : '否'))
@@ -131,15 +149,18 @@ export class DiaryHistory {
   async restore(item: Revision): Promise<void> {
     const tx = await this.db.createTransaction()
     try {
-      const rows = await tx.querySql('SELECT id FROM diary_history WHERE id=? AND day=? AND recorded>=?',
+      let cards = ''
+      const rows = await tx.querySql('SELECT cards,photos FROM diary_history WHERE id=? AND day=? AND recorded>=?',
         [item.id, item.day, Date.now() - MONTH])
       try {
         if (!rows.goToFirstRow()) throw new Error('Expired revision')
+        cards = rows.getString(0)
+        if (!validCards(cards, JSON.parse(rows.getString(1)) as string[])) throw new Error('Invalid snapshot')
       } finally {
         rows.close()
       }
       await tx.execute(SAVE_STATE, [Date.now(), 0, item.day])
-      await tx.execute('UPDATE diary_history SET removed=0 WHERE id=?', [item.id])
+      await tx.execute('UPDATE diary_history SET removed=0,card_text=? WHERE id=?', [storedCardText(cards), item.id])
       await tx.execute(`INSERT OR REPLACE INTO diary (day,${CONTENT})
         SELECT day,${CONTENT} FROM diary_history WHERE id=?`, [item.id])
       await tx.commit()

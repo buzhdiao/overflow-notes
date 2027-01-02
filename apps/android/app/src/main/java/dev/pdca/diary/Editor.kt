@@ -10,7 +10,7 @@ import android.app.DatePickerDialog
 import android.content.Intent
 import android.speech.RecognizerIntent
 import android.text.format.DateFormat
-import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
@@ -23,6 +23,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -88,7 +90,83 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
 
 @Composable fun Editor(vm: DiaryModel) {
     val ctx = LocalContext.current
-    val d = vm.entry
+    val library = vm.data.settings["cardLibrary"].orEmpty()
+    val yesterday = vm.data.days[vm.date.minusDays(1)]
+    val current = vm.entry
+    val preview = remember(current, library, yesterday) {
+        runCatching { bindCards(current, current, library, yesterday) }
+    }
+    val d = preview.getOrDefault(current)
+    val snapshot = remember(d.cards) { CardSnapshot.parse(d.cards) }
+    val template = snapshot.template
+    var manager by remember { mutableStateOf(false) }
+    var focusCard by remember { mutableStateOf<String?>(null) }
+    var edits by remember { mutableStateOf(CardEdits()) }
+    fun changeText(id: String, next: Day) {
+        if (vm.busy || vm.locked) return
+        edits = edits.recorded(id, d, next, android.os.SystemClock.elapsedRealtime())
+        vm.change(next)
+    }
+    fun step(redo: Boolean) {
+        if (vm.busy || vm.locked) return
+        runCatching { edits.step(d, redo) }.onSuccess { (value, stack) ->
+            vm.change(value, true)
+            edits = stack
+            focusCard = null
+        }.onFailure {
+            edits = CardEdits()
+            vm.say("卡片已更改，请在历史版本中查看此前内容")
+        }
+    }
+    var quickEntry by remember { mutableStateOf(false) }
+    BackHandler(enabled = focusCard != null) { focusCard = null }
+    if (quickEntry) {
+        var note by remember { mutableStateOf("") }
+        Ask("快速随笔", { quickEntry = false }, {
+            if (!vm.busy && note.isNotBlank()) {
+                val time = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+                val updated = listOf(d.fields[4], "$time  ${note.trim()}").filter(String::isNotBlank).joinToString("\n")
+                runCatching { d.revealField(4, updated) }.onSuccess {
+                    changeText("4", it)
+                    quickEntry = false
+                    focusCard = null
+                }.onFailure { vm.say("布局空间不足，请先在模板中添加随笔") }
+            }
+        }) {
+            Caption("将附带当前时间追加到 ${d.date} 的随笔。")
+            Writing(vm, note, "记录此刻…") { note = it }
+        }
+    }
+    var hidden by remember { mutableStateOf(false) }
+    var lastApplied by remember { mutableStateOf<Day?>(null) }
+    var undo by remember { mutableStateOf<Day?>(null) }
+    val scroll = rememberScrollState()
+    val scope = rememberCoroutineScope()
+    val positions = remember { mutableMapOf<String, Int>() }
+    val folded = remember(template.id, template.version) { mutableStateMapOf<String, Boolean>() }
+    val groups = remember(template.id, template.version) { mutableStateMapOf<String, Boolean>() }
+    fun apply(value: Day) {
+        if (vm.busy) return
+        focusCard = null
+        edits = CardEdits()
+        undo = d
+        lastApplied = value
+        vm.change(value, true)
+        folded.clear()
+        groups.clear()
+    }
+    fun alter(item: CardSpec, hide: Boolean) {
+        val next = template.copy(items = template.items.map { if (it.id == item.id) item.copy(hidden = hide) else it })
+        runCatching { snapshot.copy(template = next).encode() }
+            .onSuccess { apply(d.copy(cards = it)) }.onFailure { vm.say("卡片内容过长，请精简后重试") }
+    }
+    if (manager) CardManager(vm, { manager = false }, ::apply)
+    if (hidden) Ask("已隐藏的卡片", { hidden = false }, { hidden = false }) {
+        Caption("隐藏仅改变布局，内容仍可搜索并会随日记导出。")
+        template.items.filter { it.hidden }.forEach { item ->
+            TextButton(onClick = { alter(item, false); hidden = false }) { Text("恢复 · " + item.label) }
+        }
+    }
     var score by remember { mutableStateOf(false) }
     var meta by remember { mutableStateOf(false) }
     var weather by remember { mutableStateOf(false) }
@@ -115,7 +193,8 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
             Input(tags, "用逗号分隔标签") { tags = it }
         }
     }
-    Sheet {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconAction("前一天", Icons.AutoMirrored.Filled.ArrowBack) { vm.go(Page.Diary, vm.date.minusDays(1)) }
             Text(vm.date.format(DateTimeFormatter.ofPattern("yyyy 年 M 月 d 日  E", Locale.CHINA)),
@@ -159,58 +238,148 @@ fun pickDate(ctx: android.content.Context, date: LocalDate, future: Boolean = fa
                     Modifier.fillMaxWidth().clickable { meta = true }.padding(vertical = 6.dp), fontSize = 14.sp)
             }
         }
-        for (i in displayOrder) {
-            var collapsed by remember(i) { mutableStateOf(false) }
-            CardBlock {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f).clickable { collapsed = !collapsed }.padding(vertical = 8.dp)) {
-                        Heading((if (collapsed) "▸ " else "▾ ") + sections[i])
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            if (focusCard != null) {
+                FilledTonalButton(onClick = { focusCard = null }) { Text("退出专注") }
+            }
+            TextButton(onClick = { quickEntry = true }) { Text("＋ 快速随笔") }
+            FilledTonalButton(onClick = { manager = true }) { Text("模板 · " + template.name) }
+            val count = template.items.count { it.hidden }
+            if (count > 0) TextButton(onClick = { hidden = true }) { Text("隐藏 $count") }
+            val previous = undo
+            if (previous != null) TextButton(onClick = {
+                // Layout undo preserves edits made since the switch, including newly filled cards.
+                val restored = runCatching {
+                    if (vm.entry == lastApplied) previous
+                    else d.applyCards(CardSnapshot.parse(previous.cards).template, yesterday, initialize = false)
+                }
+                restored.onSuccess { vm.change(it, true); edits = CardEdits(); focusCard = null; undo = null; folded.clear(); groups.clear() }
+                    .onFailure { vm.say("保留现有内容后超出限制，无法撤销") }
+            }) { Text("撤销布局") }
+        }
+        if (preview.isFailure) Caption("模板库或初始值无效，请在模板管理中修正。")
+        val visible = template.items.filter { !it.hidden && (focusCard == null || it.id == focusCard) }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton(enabled = edits.past.isNotEmpty() && !vm.busy, onClick = { step(false) }) { Text("撤销输入") }
+            TextButton(enabled = edits.future.isNotEmpty() && !vm.busy, onClick = { step(true) }) { Text("重做") }
+            if (visible.size > 1) {
+                TextButton(onClick = {
+                    for (item in visible) {
+                        val body = item.builtin?.let { d.fields[it] } ?: snapshot.values[item.id].orEmpty()
+                        if (body.isBlank() && d.photosFor(item).isEmpty()) folded[item.id] = true
                     }
-                    if (i == 4) TextButton(onClick = {
-                        collapsed = false
-                        val now = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
-                        vm.change(d.edit(i, d.fields[i] + (if (d.fields[i].isBlank()) "" else "\n") + "$now  "))
-                    }) { Text("时间") }
-                    TextButton(onClick = {
-                        collapsed = false
-                        vm.inputSection = i; vm.inputDay = vm.date
-                        actions.photo(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
-                    }) { Text("图片") }
-                    TextButton(onClick = {
-                        collapsed = false
-                        vm.inputSection = i; vm.inputDay = vm.date
-                        runCatching { actions.voice(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")) }
-                            .onFailure { vm.say("请安装支持中文的系统语音服务") }
-                    }) { Text("语音") }
+                }) { Text("折叠空卡") }
+                TextButton(onClick = {
+                    groups.clear()
+                    visible.forEach { folded[it.id] = false }
+                }) { Text("展开全部") }
+            }
+        }
+        if (visible.isEmpty()) Caption("暂无显示的卡片，请恢复隐藏卡片或选择模板。")
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (visible.size > 1) visible.forEach { item ->
+                AssistChip(onClick = {
+                    groups[item.group] = false
+                    folded[item.id] = false
+                    scope.launch {
+                        withFrameNanos { }
+                        positions[item.id]?.let { scroll.animateScrollTo(it.coerceAtLeast(0)) }
+                    }
+                }, label = { Text(item.label) })
+            }
+        }
+        visible.forEachIndexed { index, item ->
+            key(item.id) {
+                if (item.group.isNotBlank() && visible.getOrNull(index - 1)?.group != item.group) {
+                    TextButton(onClick = { groups[item.group] = groups[item.group] != true }) {
+                        Text((if (groups[item.group] == true) "▸ " else "▾ ") + item.group)
+                    }
                 }
-                if (collapsed) {
-                    if (d.fields[i].isNotBlank()) Caption(d.fields[i].take(48))
-                    return@CardBlock
-                }
-                if (i == 0 && !d.manual && d.fields[i].isNotEmpty()) Caption("自动继承 · 编辑后独立保存")
-                Writing(vm, d.fields[i], if (vm.data.settings["hints"] == "0") "" else
-                    vm.data.settings["hint$i"].orEmpty().ifBlank { defaultHints[i] }) {
-                    vm.change(d.edit(i, it))
-                }
-                if (i == 0) Tasks(vm, d.fields[0], vm.date, { vm.change(d.edit(0, it)) }) { carry ->
-                    val action = appendGoals(d.fields[3], carry)
-                    vm.change(d.edit(3, action))
-                }
-                d.photos.filter { it.startsWith("${i}_") }.forEach { name ->
-                    Photo(vm, name, d.photos, editable = true)
+                if (groups[item.group] != true || item.group.isBlank()) Box(
+                    Modifier.fillMaxWidth().onGloballyPositioned { positions[item.id] = it.positionInParent().y.toInt() }
+                ) {
+                    val collapsed = folded[item.id] ?: item.collapsed
+                    val i = item.builtin
+                    val value = i?.let { d.fields[it] } ?: snapshot.values[item.id].orEmpty()
+                    CardSurface(item) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f).clickable { folded[item.id] = !collapsed }.padding(vertical = 8.dp)) {
+                                Heading((if (collapsed) "▸ " else "▾ ") + item.label)
+                            }
+                            if (focusCard == null) TextButton(onClick = {
+                                folded[item.id] = false
+                                focusCard = item.id
+                                scope.launch { scroll.animateScrollTo(0) }
+                            }) { Text("专注") }
+                            TextButton(onClick = { alter(item, true) }) { Text("隐藏") }
+                        }
+                        if (!collapsed) Row {
+                            if (i == 4) TextButton(onClick = {
+                                folded[item.id] = false
+                                val now = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"))
+                                changeText(item.id, d.edit(i, value + (if (value.isBlank()) "" else "\n") + "$now  "))
+                            }) { Text("时间") }
+                            TextButton(onClick = {
+                                folded[item.id] = false
+                                vm.inputSection = i ?: 4
+                                vm.inputCard = if (i == null) item.id else ""
+                                vm.inputDay = vm.date
+                                actions.photo(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
+                            }) { Text("图片") }
+                            if (item.kind in spokenKinds) TextButton(onClick = {
+                                folded[item.id] = false
+                                vm.inputSection = i ?: -1
+                                vm.inputCard = if (i == null) item.id else ""
+                                vm.inputDay = vm.date
+                                runCatching { actions.voice(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")) }
+                                    .onFailure { vm.say("请安装支持中文的系统语音服务") }
+                            }) { Text("语音") }
+                        }
+                        if (collapsed) {
+                            if (value.isNotBlank()) Caption(value.take(48))
+                            return@CardSurface
+                        }
+                        if (item.carry == "reference") {
+                            val prior = yesterdayText(item, yesterday)
+                            if (prior.isNotBlank()) Caption("昨日参考 · $prior")
+                        }
+                        if (i == null) {
+                            CustomCard(vm, item, value) { text ->
+                                runCatching { snapshot.edit(d, item.id, text) }.onSuccess { changeText(item.id, it) }
+                                    .onFailure { vm.say("请检查输入格式和卡片内容长度") }
+                            }
+                        } else {
+                            if (i == 0 && !d.manual && value.isNotEmpty()) Caption("自动继承 · 编辑后独立保存")
+                            val hint = if (vm.data.settings["hints"] == "0") "" else item.hint.ifBlank {
+                                vm.data.settings["hint$i"].orEmpty().ifBlank { defaultHints[i] }
+                            }
+                            WritingSized(vm, value, hint, item.lines) { changeText(item.id, d.edit(i, it)) }
+                            if (i == 0) Tasks(vm, value, vm.date, { changeText("0", d.edit(0, it)) }) { carry ->
+                                val action = appendGoals(d.fields[3], carry)
+                                runCatching { d.revealField(3, action) }.onSuccess { changeText("3", it) }
+                                    .onFailure { vm.say("布局空间不足，请先添加改进栏目") }
+                            }
+                        }
+                        d.photosFor(item).forEach { name ->
+                            key(name) { Photo(vm, name, d.photos, editable = true) }
+                        }
+                    }
                 }
             }
         }
-        Caption("输入后自动保存  ·  ${d.fields.sumOf { it.count { c -> !c.isWhitespace() } }} 字")
+        Caption("输入后自动保存  ·  ${d.wordCount()} 字")
     }
 }
 
-@Composable fun Writing(vm: DiaryModel, value: String, hint: String, change: (String) -> Unit) {
+@Composable fun Writing(vm: DiaryModel, value: String, hint: String, change: (String) -> Unit) =
+    WritingSized(vm, value, hint, 3, change)
+
+@Composable internal fun WritingSized(vm: DiaryModel, value: String, hint: String, lines: Int, change: (String) -> Unit) {
     val size = vm.data.settings["font"]?.toIntOrNull() ?: 17
     val line = vm.data.settings["spacing"]?.toFloatOrNull() ?: 1.55f
-    TextField(value, change, Modifier.fillMaxWidth(), enabled = !vm.busy, minLines = 3,
+    TextField(value, change, Modifier.fillMaxWidth(), enabled = !vm.busy, minLines = lines,
         placeholder = { Text(hint) }, textStyle = LocalTextStyle.current.copy(fontSize = size.sp,
             lineHeight = (size * line).sp, fontWeight = if (vm.data.settings["bold"] == "1") FontWeight.Bold else FontWeight.Normal),
         colors = TextFieldDefaults.colors(unfocusedContainerColor = MaterialTheme.colorScheme.background,
@@ -336,7 +505,12 @@ private fun Media.preview(name: String, edge: Int): Bitmap? {
     if (index < 0) return
     Dialog(onDismissRequest = { selected = null }) {
         CardBlock {
-            Caption("${index+1} / ${gallery.size} · ${sections[current.first().digitToInt()]}")
+            val active = vm.entry
+            val owner = if (editable) active.photoOwner(current) else null
+            val custom = if (editable) active.layout.custom.filterNot { it.hidden } else emptyList()
+            val sectionTitle = active.layout.custom.find { it.id == owner }?.title
+                ?: if (editable) active.cardTitle(current.first().digitToInt()) else sections[current.first().digitToInt()]
+            Caption("${index+1} / ${gallery.size} · $sectionTitle")
             Box(Modifier.weight(1f, fill = false)) {
                 key(current) { Preview(vm, current, 1920, Modifier.fillMaxWidth().heightIn(max = 520.dp)) }
             }
@@ -347,17 +521,29 @@ private fun Media.preview(name: String, edge: Int): Bitmap? {
             }
             if (editable) {
                 Caption("移动到栏目")
-                ChipStrip(displayOrder.map { sections[it] }, displayOrder.indexOf(current.first().digitToInt())) { target ->
+                ChipStrip(displayOrder.map { active.cardTitle(it) },
+                    if (owner == null) displayOrder.indexOf(current.first().digitToInt()) else -1) { target ->
                     selected = null
                     val section = displayOrder[target]
                     if (section != current.first().digitToInt()) {
                         val date = vm.date
                         vm.runJob { movePicture(date, current, section) }
+                    } else if (owner != null) {
+                        runCatching { active.reassignCardPhoto(current, null) }
+                            .onSuccess { vm.change(it, true) }.onFailure { vm.say("无法移入随笔，请检查卡片数量") }
+                    }
+                }
+                if (current.startsWith("4_") && custom.isNotEmpty()) {
+                    Caption("移动到自定义卡片")
+                    ChipStrip(custom.map { it.title }, custom.indexOfFirst { it.id == owner }) { i ->
+                        selected = null
+                        runCatching { active.reassignCardPhoto(current, custom[i].id) }
+                            .onSuccess { vm.change(it, true) }.onFailure { vm.say("无法移动图片") }
                     }
                 }
                 TextButton(onClick = {
                     selected = null
-                    vm.change(vm.entry.copy(photos = vm.entry.photos - current), true)
+                    vm.change(active.keepPhotos(active.photos - current), true)
                 }) { Text("从日记移除") }
             }
         }

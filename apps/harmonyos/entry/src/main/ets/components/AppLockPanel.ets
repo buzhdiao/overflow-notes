@@ -8,6 +8,7 @@ export struct AppLockPanel {
   @StorageProp('diaryPalette') colors: DiaryPalette = new DiaryPalette()
   @StorageProp('appLockState') status: string = 'loading'
   @StorageProp('appLockEpoch') @Watch('clear') epoch: number = 0
+  @StorageProp('appIdle') idle: number = 0
   @State busy: boolean = false
   @State password: string = ''
   @State next: string = ''
@@ -84,6 +85,18 @@ export struct AppLockPanel {
     Column({ space: 12 }) {
       if (this.settings) {
         this.form()
+        Divider()
+        Text('应用闲置后返回首页').fontColor(this.colors.ink)
+        Scroll() {
+          Row({ space: 6 }) {
+            ForEach([1, 5, 15, 30, 0], (minutes: number) => {
+              Button(minutes ? String(minutes) + ' 分钟' : '关闭')
+                .backgroundColor(this.idle === minutes ? this.colors.accent : this.colors.soft)
+                .fontColor(this.idle === minutes ? this.colors.onAccent : this.colors.ink)
+                .onClick(() => { AppLock.setIdle(minutes).catch(() => { this.message = '无法更新闲置设置' }) })
+            })
+          }
+        }.scrollable(ScrollDirection.Horizontal).width('100%')
       } else {
         Button('返回首页').backgroundColor(this.colors.soft).fontColor(this.colors.accent)
           .onClick(() => { this.onCancel() })

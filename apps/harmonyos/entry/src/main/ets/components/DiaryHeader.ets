@@ -4,6 +4,7 @@ import { DiaryPalette } from '../model/DiaryPalette'
 @Component
 export struct DiaryHeader {
   @StorageProp('diaryPalette') colors: DiaryPalette = new DiaryPalette()
+  @Prop heading: string
   @Prop day: string
   @Prop today: string
   @Prop status: string
@@ -29,9 +30,12 @@ export struct DiaryHeader {
           .backgroundColor(this.colors.soft).fontColor(this.colors.accent)
           .onClick(() => { this.navigate('home') })
         Column({ space: 2 }) {
-          Text('PDCA 日记').fontSize(21).fontWeight(FontWeight.Bold).fontColor(this.colors.ink)
+          Text(this.heading + ' ▾').maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.colors.ink)
           Text(this.status).fontSize(12).fontColor(this.colors.muted).maxLines(2)
-        }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start).accessibilityText('编辑模板 ' + this.heading)
+          .onClick(() => {
+            if (!this.busy && !this.editingWeather && this.listening < 0) this.navigate('cards')
+          })
         if (!this.editingWeather) {
           Button('搜索').fontSize(14).padding({ left: 10, right: 10 })
             .backgroundColor(this.colors.soft).fontColor(this.colors.accent).enabled(!this.busy && this.listening < 0)

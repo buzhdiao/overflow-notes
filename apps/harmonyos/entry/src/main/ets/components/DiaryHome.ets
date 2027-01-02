@@ -23,10 +23,10 @@ export struct DiaryHome {
         Text('选择栏目后输入应用密码').fontSize(15).fontColor(this.colors.muted)
         Row({ space: 14 }) {
           this.tile('01', '日记', 'diary')
-          this.tile('02', '日历', 'calendar')
+          this.tile('02', '回顾', 'calendar')
         }.width('100%')
         Row({ space: 14 }) {
-          this.tile('03', '统计', 'stats')
+          this.tile('03', '复盘', 'review')
           this.tile('04', '笔记本', 'books')
         }.width('100%')
       }.alignItems(HorizontalAlign.Start).padding(20).width('100%')

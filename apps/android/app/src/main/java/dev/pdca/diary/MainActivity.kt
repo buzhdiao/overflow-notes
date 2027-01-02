@@ -48,6 +48,10 @@ class MainActivity : FragmentActivity() {
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         setContent { DiaryRoot(vm) }
     }
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        vm.touch()
+    }
     override fun onResume() {
         super.onResume()
         vm.foreground = true
@@ -81,6 +85,16 @@ val symbols = listOf(Icons.Default.Edit, Icons.Default.Search, Icons.Default.Che
         (if (dark) nightColors else dayColors).personalize(vm.data.settings, dark)
     }
     MaterialTheme(colorScheme = scheme) {
+        LaunchedEffect(vm.session, vm.locked, vm.data.settings["appIdle"]) {
+            val minutes = vm.data.settings["appIdle"]?.toLongOrNull() ?: 0L
+            if (vm.locked || minutes !in 1L..30L) return@LaunchedEffect
+            vm.touch()
+            while (!vm.locked) {
+                val remaining = vm.idleRemaining(minutes)
+                if (remaining <= 0) { vm.home(); break }
+                delay(remaining)
+            }
+        }
         LaunchedEffect(vm.foreground, vm.locked, vm.ready) {
             if (!vm.foreground || vm.locked || !vm.ready) return@LaunchedEffect
             while (true) {

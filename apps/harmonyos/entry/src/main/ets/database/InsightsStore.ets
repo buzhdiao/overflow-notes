@@ -3,10 +3,10 @@ import { DatabaseHelper } from './DatabaseHelper'
 import { deferredRange, mergeDeferred, deferredPlan } from './DeferredPlan'
 import { TaskStats, diaryWords } from '../model/Tasks'
 import { dayKey, previousDay } from '../model/Diary'
-import { DaySummary, periodStart, Review, SearchFilter, SearchResult } from '../model/Insights'
+import { DaySummary, periodStart, Review, ReviewLayout, ReviewSources, validLayout, PERIODS, SearchFilter, SearchResult } from '../model/Insights'
 
 const RECORDED = `(d.favorite = 1 OR d.mood <> '' OR d.tags <> '[]' OR d.is_scored = 1 OR d.photos <> '[]' OR
-  trim(d.plan || d.action || d.review || d.improve || d.journal || d.positives || d.negatives || d.lessons, char(9,10,13,32)) <> '')`
+  trim(d.plan || d.action || d.review || d.improve || d.journal || d.positives || d.negatives || d.lessons || d.card_text, char(9,10,13,32)) <> '')`
 const PLAN = "CASE WHEN d.manual_plan = 1 OR d.plan <> '' THEN d.plan ELSE COALESCE(NULLIF(p.improve,''),d.plan_snapshot) END"
 const FIELDS: string[] = [PLAN, 'd.action', 'd.review', 'd.improve', 'd.journal', 'd.positives', 'd.negatives', 'd.lessons']
 export const PAGE_SIZE = 40
@@ -62,11 +62,11 @@ export class InsightsStore {
   async summaries(today: string, start: string = '1900-01-01', history: boolean = false): Promise<DaySummary[]> {
     const incoming = history ? null : await deferredRange(this.db, start, today)
     const range = history ? 'd.day < ? AND substr(d.day,6) = ?' : 'd.day BETWEEN ? AND ?'
-    const details = history ? '' : ', ' + PLAN + ', d.manual_plan, d.action || d.review || d.improve || d.journal || d.positives || d.negatives || d.lessons'
+    const details = history ? '' : ', ' + PLAN + ', d.manual_plan, d.action || d.review || d.improve || d.journal || d.positives || d.negatives || d.lessons || d.card_text'
     const previous = history ? '' : "LEFT JOIN diary p ON p.day = date(d.day,'-1 day') AND p.removed = 0"
     const rows = await this.db.querySql(`SELECT d.day, d.score, d.is_scored, d.photos <> '[]',
         substr(COALESCE(NULLIF(trim(d.journal),''),NULLIF(trim(d.positives),''),NULLIF(trim(d.negatives),''),NULLIF(trim(d.lessons),''),NULLIF(trim(d.action),''),NULLIF(trim(d.review),''),
-          NULLIF(trim(d.plan),''),d.improve),1,80), substr(d.improve,1,120)${details}
+          NULLIF(trim(d.plan),''),NULLIF(trim(d.improve),''),d.card_text),1,80), substr(d.improve,1,120)${details}
       FROM diary d ${previous}
       WHERE d.removed = 0 AND ${range} AND ${RECORDED} ORDER BY d.day DESC`,
       history ? [today, today.slice(5)] : [start, today])
@@ -103,6 +103,48 @@ export class InsightsStore {
         cursor = previousDay(cursor)
       }
       return count
+    } finally {
+      rows.close()
+    }
+  }
+
+  private async ensureLayouts(): Promise<void> {
+    await this.db.executeSql('CREATE TABLE IF NOT EXISTS diary_review_layouts (kind TEXT PRIMARY KEY, layout TEXT NOT NULL)')
+  }
+
+  async layout(kind: string): Promise<ReviewLayout> {
+    await this.ensureLayouts()
+    const rows = await this.db.querySql('SELECT layout FROM diary_review_layouts WHERE kind=?', [kind])
+    try {
+      if (rows.goToFirstRow()) {
+        const layout = JSON.parse(rows.getString(0)) as ReviewLayout
+        if (validLayout(layout)) return layout
+      }
+      return new ReviewLayout()
+    } finally {
+      rows.close()
+    }
+  }
+
+  async saveLayout(kind: string, layout: ReviewLayout): Promise<void> {
+    if (!PERIODS.includes(kind) || !validLayout(layout)) throw new Error('Invalid review layout')
+    await this.ensureLayouts()
+    await this.db.executeSql('INSERT OR REPLACE INTO diary_review_layouts (kind,layout) VALUES (?,?)',
+      [kind, JSON.stringify(layout)])
+  }
+
+  async reviewSources(start: string, end: string): Promise<ReviewSources> {
+    const rows = await this.db.querySql(`SELECT day,substr(improve,1,160),substr(journal,1,160),
+      substr(positives,1,160),substr(negatives,1,160),substr(lessons,1,160),cards
+      FROM diary WHERE removed=0 AND day BETWEEN ? AND ? ORDER BY day DESC`, [start, end])
+    const result = new ReviewSources()
+    try {
+      while (rows.goToNextRow()) {
+        const fields: string[] = []
+        for (let index = 1; index <= 5; index++) fields.push(rows.getString(index))
+        result.collect(rows.getString(0), fields, rows.getString(6))
+      }
+      return result
     } finally {
       rows.close()
     }
@@ -166,7 +208,7 @@ export class InsightsStore {
     const start = filter.start || '1900-01-01'
     const end = filter.end || dayKey(new Date())
     const field = filter.section >= 0 ? FIELDS[filter.section] :
-      [FIELDS[4], FIELDS[5], FIELDS[6], FIELDS[7], FIELDS[1], FIELDS[2], FIELDS[3], FIELDS[0]].join(" || char(10) || ")
+      [FIELDS[4], FIELDS[5], FIELDS[6], FIELDS[7], FIELDS[1], FIELDS[2], FIELDS[3], FIELDS[0], 'd.card_text'].join(" || char(10) || ")
     const term = filter.term.trim()
     const delayed = filter.section <= 0 ? await this.delayedMatches(start, end, term) : new Map<string, string>()
     const args: relationalStore.ValueType[] = [start, end]

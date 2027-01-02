@@ -36,7 +36,7 @@ class Library(
         require(day.photos.distinct().size == day.photos.size)
         require(record.isNull("observation") || record.optJSONObject("observation") != null)
         require(!day.removed && (days.lastOrNull()?.date?.let { day.date > it } ?: true))
-        days.add(day.copy(photos = day.photos.map(photo)))
+        days.add(day.copy(photos = day.photos.map(photo)).also { it.checkPhotos() })
         record.optJSONObject("observation")?.let {
             require(it.getString("day") == day.date.toString())
             require(it.getLong("captured") >= 0 && it.optInt("offsetMinutes") in -840..840)
@@ -156,12 +156,13 @@ fun readBackup(stream: InputStream, media: Media, password: String): Library {
             marker = text()
             while (marker != "ENDREVIEWS") {
                 val review = JSONObject(marker)
-                require(review.getString("kind") in listOf("week", "month", "year") && review.list("fields").size == 4)
+                require(review.getString("kind") in listOf("week", "month", "quarter", "year") && review.list("fields").size == 4)
                 val start = LocalDate.parse(review.getString("start"))
                 require(review.getInt("manual") in 0..1)
                 require(when (review.getString("kind")) {
                     "week" -> start.dayOfWeek.value == 1
                     "month" -> start.dayOfMonth == 1
+                    "quarter" -> start.dayOfMonth == 1 && (start.monthValue - 1) % 3 == 0
                     else -> start.dayOfYear == 1
                 })
                 lib.reviews.add(review)
@@ -263,7 +264,8 @@ private class PortableZip(private val out: OutputStream) {
 }
 
 private fun String.html() = replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-fun exportZip(lib: Library, media: Media, output: OutputStream) {
+fun exportZip(source: Library, media: Media, output: OutputStream, options: ZipOptions = ZipOptions()) {
+    val lib = source.forExport(options)
     require(lib.days.isNotEmpty()) { "没有可导出的日记" }
     val zip = PortableZip(output.buffered())
     val days = lib.days.sortedBy { it.date }
@@ -272,7 +274,9 @@ fun exportZip(lib: Library, media: Media, output: OutputStream) {
     for (day in days) {
         val names = day.photos.mapIndexed { i, name ->
             val path = "images/${day.date}-${name.first()}-$i.jpeg"
-            zip.file(path) { media.eachPart(name, it) }
+            zip.file(path) { write ->
+                if (options.stripExif) media.cleanJpeg(name, write) else media.eachPart(name, write)
+            }
             path
         }
         paths[day.date] = names
@@ -286,9 +290,24 @@ fun exportZip(lib: Library, media: Media, output: OutputStream) {
             val info = listOf(weather?.optString("place").orEmpty(), weather?.optString("summary") ?: d.weather,
                 d.mood, d.tags.joinToString(" · ")).joinToString(" ").html()
             html("<article><h2>${d.date} · ${d.score ?: "未评分"}</h2>$info")
-            for (i in displayOrder) {
-                html("<h3>${sections[i]}</h3><p>${d.fields[i].html()}</p>")
-                paths[d.date]?.filter { it.startsWith("images/${d.date}-$i-") }?.forEach { html("<img src=\"$it\">") }
+            if (d.cards.isNotEmpty()) html("<p>模板 · ${d.layout.name.html()}</p>")
+            val order = (d.layout.items.map { it.id } + displayOrder.map { it.toString() }).distinct()
+            val images = paths[d.date].orEmpty()
+            for (key in order) {
+                val i = key.toIntOrNull()
+                if (i == null) {
+                    val item = d.layout.custom.first { it.id == key }
+                    html("<h3>${item.title.html()}</h3><p>${item.text.html()} ${item.unit.html()}</p>")
+                    for ((index, owner) in d.layout.attachments) {
+                        if (owner == key) html("<img src=\"${images[index]}\">")
+                    }
+                    continue
+                }
+                if (!options.sections[i]) continue
+                html("<h3>${d.cardTitle(i).html()}</h3><p>${d.fields[i].html()}</p>")
+                images.forEachIndexed { index, path ->
+                    if (index !in d.layout.attachments && path.startsWith("images/${d.date}-$i-")) html("<img src=\"$path\">")
+                }
             }
             html("</article>")
         }
@@ -352,4 +371,90 @@ fun InputStream.readNBytesCompat(buffer: ByteArray): Int {
         offset += size
     }
     return offset
+}
+
+// Read one encrypted block at a time. JPEG markers and segment lengths can span blocks.
+// Keep scan bytes unchanged, including byte stuffing and restart markers in progressive images.
+internal fun Media.cleanJpeg(name: String, write: (ByteArray) -> Unit) {
+    val message = "清除 EXIF 仅支持完整 JPEG，请取消图片导出或更换图片"
+    var block = byteArrayOf()
+    var pos = 0
+    var part = 0
+    fun byte(): Int {
+        if (pos == block.size) {
+            require(part == 0 || block.size == CHUNK) { message }
+            block = requireNotNull(read(name, part++)) { message }
+            require(block.size in 1..CHUNK) { message }
+            pos = 0
+        }
+        return block[pos++].toInt() and 255
+    }
+    fun marker(id: Int) = write(byteArrayOf(0xff.toByte(), id.toByte()))
+    require(byte() == 255 && byte() == 0xd8) { message }
+    marker(0xd8)
+    var scan = false
+    var frame = false
+    var huffman = false
+    var quantized = false
+    var entropy = false
+    while (true) {
+        if (scan) {
+            val begin = pos
+            while (pos < block.size && block[pos] != 0xff.toByte()) pos++
+            if (pos > begin) {
+                entropy = true
+                write(block.copyOfRange(begin, pos))
+            }
+            if (pos == block.size) {
+                val first = byte()
+                if (first != 255) { pos--; continue }
+            } else pos++
+        } else require(byte() == 255) { message }
+        var code = byte()
+        while (code == 255) code = byte()
+        if (scan && (code == 0 || code in 0xd0..0xd7)) {
+            if (code == 0) entropy = true
+            marker(code)
+            continue
+        }
+        require(!scan || entropy) { message }
+        if (code == 0xd9) {
+            require(entropy && pos == block.size && read(name, part) == null) { message }
+            marker(code)
+            return
+        }
+        require(code in 0xc0..0xfe && code !in 0xd0..0xd8) { message }
+        val length = byte() * 256 + byte()
+        require(length >= 2) { message }
+        val keep = code != 0xe1 && code != 0xed && code != 0xfe
+        val data = if (keep) ByteArray(length) else null
+        if (data != null) {
+            data[0] = (length shr 8).toByte()
+            data[1] = length.toByte()
+        }
+        for (i in 2 until length) {
+            val value = byte()
+            if (data != null) data[i] = value.toByte()
+        }
+        if (data != null) {
+            when (code) {
+                in 0xe0..0xef -> Unit
+                0xdb -> { require(length >= 67) { message }; quantized = true }
+                0xc4 -> { require(length >= 20) { message }; huffman = true }
+                0xdd -> require(length == 4) { message }
+                in 0xc0..0xc2 -> {
+                    require(!frame && length >= 11 && length == 8 + 3 * (data[7].toInt() and 255) &&
+                        (data[3].toInt() or data[4].toInt()) != 0 && (data[5].toInt() or data[6].toInt()) != 0) { message }
+                    frame = true
+                }
+                0xda -> require(frame && quantized && huffman && length >= 8 &&
+                    length == 6 + 2 * (data[2].toInt() and 255)) { message }
+                else -> throw IllegalArgumentException(message)
+            }
+            marker(code)
+            write(data)
+        }
+        scan = code == 0xda
+        if (scan) entropy = false
+    }
 }

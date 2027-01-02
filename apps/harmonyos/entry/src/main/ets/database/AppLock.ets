@@ -27,12 +27,33 @@ export class AppLock {
   private static guard?: PrivacyGuard
   private static context?: common.UIAbilityContext
   private static generation: number = 0
+  private static idle: number = 0
+  private static timer: number = -1
+
+  static touch(): void {
+    clearTimeout(AppLock.timer)
+    if (AppLock.idle && AppStorage.get<boolean>('appUnlocked')) {
+      const token = AppLock.generation
+      AppLock.timer = setTimeout(() => {
+        if (token === AppLock.generation) AppLock.lock()
+      }, AppLock.idle * 60000)
+    }
+  }
+
+  static async setIdle(minutes: number): Promise<void> {
+    if (!AppStorage.get<boolean>('appUnlocked') || ![0, 1, 5, 15, 30].includes(minutes)) throw new Error('Locked')
+    await AppLock.store().executeSql('INSERT OR REPLACE INTO application_idle VALUES (1,?)', [minutes])
+    AppLock.idle = minutes
+    AppStorage.setOrCreate('appIdle', minutes)
+    AppLock.touch()
+  }
 
   private static store(): relationalStore.RdbStore {
     return DatabaseHelper.getInstance().getStore()
   }
 
   static lock(): void {
+    clearTimeout(AppLock.timer)
     AppLock.generation++
     AppStorage.setOrCreate('appUnlocked', false)
     AppStorage.setOrCreate('appLockEpoch', AppLock.generation)
@@ -62,6 +83,14 @@ export class AppLock {
       AppLock.context = context
       const db = AppLock.store()
       await secureTables(db)
+      await db.executeSql('CREATE TABLE IF NOT EXISTS application_idle (id INTEGER PRIMARY KEY, minutes INTEGER NOT NULL)')
+      const config = await db.querySql('SELECT minutes FROM application_idle WHERE id=1')
+      try {
+        AppLock.idle = config.goToFirstRow() ? config.getLong(0) : 0
+        AppStorage.setOrCreate('appIdle', AppLock.idle)
+      } finally {
+        config.close()
+      }
       await db.executeSql(`CREATE TABLE IF NOT EXISTS application_lock (
         id INTEGER PRIMARY KEY, salt TEXT NOT NULL, proof TEXT NOT NULL, biometric INTEGER NOT NULL)`)
       const rows = await db.querySql('SELECT salt,proof,biometric FROM application_lock WHERE id=1')
@@ -93,14 +122,16 @@ export class AppLock {
     return retrySeconds(AppLock.store(), APP_KEY)
   }
 
-  static async unlock(password: string): Promise<void> {
+  static async unlock(password: string, confirmOnly: boolean = false): Promise<void> {
+    if (confirmOnly && !AppStorage.get<boolean>('appUnlocked')) throw new Error('Locked')
     const record = AppLock.credential
     const token = AppLock.generation
     if (!record || AppStorage.get<string>('appLockState') !== 'enabled') throw new Error('Locked')
     const key = await verifyPassword(AppLock.store(), APP_KEY, record.salt, record.proof, password, APP_PROOF)
     key.clearMem()
     if (token !== AppLock.generation || record !== AppLock.credential) throw new Error('Locked')
-    AppStorage.setOrCreate('appUnlocked', true)
+    if (!confirmOnly) AppStorage.setOrCreate('appUnlocked', true)
+    AppLock.touch()
   }
 
   static async configure(password: string, next: string): Promise<void> {
@@ -126,7 +157,10 @@ export class AppLock {
       await db.executeSql(sql, [record.salt, record.proof])
       AppLock.credential = record
       AppLock.publish()
-      if (!old && token === AppLock.generation) AppStorage.setOrCreate('appUnlocked', true)
+      if (!old && token === AppLock.generation) {
+        AppStorage.setOrCreate('appUnlocked', true)
+        AppLock.touch()
+      }
     } finally {
       key.clearMem()
     }

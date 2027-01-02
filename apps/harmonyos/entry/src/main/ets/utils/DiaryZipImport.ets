@@ -151,12 +151,16 @@ async function readStructured(zip: ArchiveZip, merge: DiaryMerge, progress: (mes
       if (!Number.isSafeInteger(record.missing) || record.missing < 0) throw new Error('Invalid photo count')
       merge.missing += record.missing
     }
-    await merge.begin(entry)
     const names = entry.photos
-    entry.photos = []
-    for (const path of names) {
+    if (!Array.isArray(names)) throw new Error('Invalid photo list')
+    entry.photos = names.map((path: string) => {
       if (typeof path !== 'string' || !path.startsWith('images/' + day + '-')) throw new Error('Invalid image path')
-      const name = path[18] + '_' + util.generateRandomUUID()
+      return path[18] + '_' + util.generateRandomUUID()
+    })
+    await merge.begin(entry)
+    for (let i = 0; i < names.length; i++) {
+      const path = names[i]
+      const name = entry.photos[i]
       let part = 0
       await zip.read(path, async (bytes: Uint8Array, final: boolean) => {
         if (!bytes.length || bytes.length > 192 * 1024 || (!final && bytes.length !== 192 * 1024)) {
@@ -164,7 +168,6 @@ async function readStructured(zip: ArchiveZip, merge: DiaryMerge, progress: (mes
         }
         await merge.photoPart(name, part++, bytes)
       })
-      entry.photos.push(name)
     }
     await merge.finish(entry, record.observation)
     progress('已检查 ' + day)

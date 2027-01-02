@@ -616,7 +616,7 @@ struct NotebookPage {
   editor() {
     TextInput({ text: this.title, placeholder: '笔记标题' }).backgroundColor(this.colors.paper)
       .fontColor(this.colors.ink).placeholderColor(this.colors.muted)
-      .onChange((value: string) => { this.title = value; this.touch() })
+      .onChange((value: string) => { AppLock.touch(); this.title = value; this.touch() })
     Row({ space: 10 }) {
       Button(this.preview ? '编辑' : '预览').backgroundColor(this.colors.soft).fontColor(this.colors.accent)
         .onClick(() => { this.preview = !this.preview })
@@ -633,7 +633,7 @@ struct NotebookPage {
       if (this.preview) {
         MarkdownPreview({ tokens: parseMarkdown(this.content) })
       } else {
-        MarkdownEditor({ content: $content, onChange: (value: string) => { this.content = value; this.touch() } })
+        MarkdownEditor({ content: $content, onChange: (value: string) => { AppLock.touch(); this.content = value; this.touch() } })
       }
     }.width('100%').layoutWeight(1).backgroundColor(this.theme.bg).borderRadius(16).clip(true)
   }
@@ -676,6 +676,6 @@ struct NotebookPage {
         this.editor()
       }
     }.width('100%').height('100%').padding(16).backgroundColor(this.colors.bg).enabled(!this.busy)
-      .onTouch(() => { this.touch() })
+      .onTouch(() => { AppLock.touch(); this.touch() })
   }
 }

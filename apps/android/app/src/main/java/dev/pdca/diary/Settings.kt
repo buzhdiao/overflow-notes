@@ -17,6 +17,7 @@ import org.json.JSONArray
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,7 +25,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.*
 import java.io.File
 
-class Transfer(val action: String, val password: String, val prefix: String, val skip: Boolean, val fill: MergeOptions)
+class Transfer(val action: String, val password: String, val prefix: String, val skip: Boolean, val fill: MergeOptions, val options: ZipOptions = ZipOptions())
 class Actions(val photo: (PickVisualMediaRequest) -> Unit, val voice: (Intent) -> Unit,
               val document: (Transfer) -> Unit, val permission: (String) -> Unit)
 val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口") }
@@ -40,20 +41,31 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
     val mic = rememberLauncherForActivityResult(StartActivityForResult()) { result ->
         val text = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         val i = vm.inputSection
+        val card = vm.inputCard
+        vm.inputCard = ""
         vm.inputSection = -1
-        if (result.resultCode == android.app.Activity.RESULT_OK && text != null && i in sections.indices) vm.pending = {
+        if (result.resultCode != android.app.Activity.RESULT_OK || text == null) return@rememberLauncherForActivityResult
+        if (card.isNotEmpty()) vm.pending = {
+            if (vm.date == vm.inputDay) runCatching {
+                val d = bindCards(vm.entry, vm.entry, vm.data.settings["cardLibrary"].orEmpty(),
+                    vm.data.days[vm.date.minusDays(1)])
+                vm.change(appendCardVoice(d, card, text))
+            }.onFailure { vm.say("无法写入语音，请确认卡片和内容长度") }
+        } else if (i in sections.indices) vm.pending = {
             if (vm.date == vm.inputDay) vm.change(vm.entry.edit(i, listOf(vm.entry.fields[i], text).filter(String::isNotBlank).joinToString("\n")))
         }
     }
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
         val i = vm.inputSection
+        val card = vm.inputCard
+        vm.inputCard = ""
         vm.inputSection = -1
-        if (uri != null && i in sections.indices) vm.pending = { vm.importPhoto(uri, i, vm.inputDay) }
+        if (uri != null && i in sections.indices) vm.pending = { vm.importPhoto(uri, i, vm.inputDay, card) }
     }
     fun receive(uri: Uri?) {
         val r = vm.request
         vm.request = null
-        if (r != null && uri != null) vm.pending = { vm.transfer(uri, null, r.action, r.password, r.prefix, r.skip, r.fill) }
+        if (r != null && uri != null) vm.pending = { vm.transfer(uri, null, r.action, r.password, r.prefix, r.skip, r.fill, options = r.options) }
     }
     val zip = rememberLauncherForActivityResult(CreateDocument("application/zip"), ::receive)
     val backup = rememberLauncherForActivityResult(CreateDocument("application/octet-stream"), ::receive)
@@ -91,6 +103,8 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
     val ctx = LocalContext.current
     val actions = LocalActions.current
     val options = vm.data.settings
+    var cards by remember { mutableStateOf(false) }
+    if (cards) CardManager(vm) { cards = false }
     var gate by remember { mutableStateOf(false) }
     if (gate) {
         BackHandler { gate = false }
@@ -113,11 +127,14 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
             }) { Text("保留日记、历史和回收站仍在使用的图片。") }
             Button(onClick = { vm.go(Page.Archive) }) { Text("导出、备份与恢复") }
             TextButton(onClick = { gate = true }) { Text("修改应用密码") }
+            Caption("应用闲置后返回首页")
+            Options(vm, "appIdle", "0", listOf("1","5","15","30","0"), listOf("1 分钟","5 分钟","15 分钟","30 分钟","关闭"))
             Caption("加密笔记本离开应用时锁定，闲置时限可调整。")
             Options(vm, "idle", "5", listOf("1","5","15","30","0"), listOf("1 分钟","5 分钟","15 分钟","30 分钟","关闭"))
         }
         CardBlock {
             Heading("外观与书写")
+            Button(onClick = { cards = true }) { Text("卡片与模板") }
             StyleSettings(vm)
             Options(vm, "dark", "", listOf("","0","1"), listOf("跟随系统","浅色","深色"))
             Caption("正文字号")
@@ -137,7 +154,7 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
             if (options["weather"] == "1") {
                 Caption("如需后台定位，请在系统权限中将位置设为始终允许。")
                 TextButton(onClick = { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:${ctx.packageName}"))) }) { Text("打开系统设置") }
+                    "package:${ctx.packageName}".toUri())) }) { Text("打开系统设置") }
             }
             Choice("每日生成后提醒", options["remind"] == "1") {
                 if (it) actions.permission("remind") else vm.set("remind", "0")
@@ -159,6 +176,18 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
     var local by remember { mutableStateOf<File?>(null) }
     var prefix by remember { mutableStateOf("") }
     val actions = LocalActions.current
+    var export by remember { mutableStateOf<Transfer?>(null) }
+    var options by remember { mutableStateOf(ZipOptions()) }
+    var customize by remember { mutableStateOf(false) }
+    export?.let { request ->
+        BackHandler { export = null }
+        Gate(vm, "app", "导出前验证应用密码", vm.appLock, false) {
+            it.fill(0)
+            export = null
+            actions.document(request)
+        }
+        return
+    }
     Sheet {
         CardBlock {
             Heading("导出日记本")
@@ -168,6 +197,10 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
                     FilterChip(prefix == it, { prefix = it }, { Text(it.ifEmpty { "全部" }) })
                 }
             }
+            TextButton(onClick = { customize = !customize }) {
+                Text(if (customize) "收起导出选项" else if (options == ZipOptions()) "选择导出内容" else "已自定义导出内容")
+            }
+            if (customize) ZipChoices(options) { options = it }
             Button(onClick = { action = "zip" }) { Text("导出 ZIP") }
         }
         CardBlock {
@@ -183,9 +216,13 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
             vm.data.files.firstOrNull()?.let { Caption("最近备份  " + java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it.lastModified()))) }
             Caption("按天保留最近 7 份。卸载时会清除，换机请先创建加密备份。")
             Choice("自动备份", vm.data.settings["auto"] == "1") { vm.set("auto", if (it) "1" else "0") }
+            Choice("额外保留最近 4 周和 12 个月的备份", vm.data.settings["extended"] == "1") {
+                vm.set("extended", if (it) "1" else "0")
+            }
+            Caption("恢复前另存加密快照，最多两份。关闭长期保留后不再新增周、月备份。")
             Button(onClick = { vm.runJob { localBackup(vm.app, true) } }) { Text("立即备份到本机") }
             vm.data.files.forEach { file ->
-                TextButton(onClick = { local = file; action = "local" }) { Text("恢复 ${file.name}") }
+                TextButton(onClick = { local = file; action = "local" }) { Text("恢复 ${backupLabel(file)}") }
             }
         }
     }
@@ -204,10 +241,17 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
         fun close() { action = ""; local = null }
         Ask(if (restore) "预览合并结果" else "确认导出", { close() }, {
             if (action == "backup" && (password.length < 8 || password != again)) vm.say("请输入相同的密码，至少 8 位")
+            else if (restore && fill.startDay != null && fill.endDay != null && fill.startDay!! > fill.endDay!!)
+                vm.say("结束日期不能早于开始日期")
+            else if (restore && !fill.diaries && !fill.privateDiary && !fill.reviews && !fill.notebooks)
+                vm.say("请至少选择一种恢复内容")
             else if (action == "fromBackup" && password.isEmpty()) vm.say("请输入备份密码")
             else {
                 if (local != null) vm.transfer(null, local, action, "", "", skip, fill)
-                else actions.document(Transfer(action, password, if (action == "zip") prefix else "", skip, fill))
+                else {
+                    val request = Transfer(action, password, if (action == "zip") prefix else "", skip, fill, options)
+                    if (restore) actions.document(request) else export = request
+                }
                 close()
             }
         }) {
@@ -215,14 +259,63 @@ val LocalActions = staticCompositionLocalOf<Actions> { error("缺少系统入口
             if (action == "backup" || action == "fromBackup") Password(password, "备份密码") { password = it }
             if (action == "backup") Password(again, "再次输入密码") { again = it }
             if (restore) {
-                Caption("默认保留已有内容，导入缺少的记录。")
-                Choice("补齐空栏目", fill.text) { fill = fill.copy(text = it) }
-                Choice("补齐未评分日记", fill.score) { fill = fill.copy(score = it) }
-                Choice("合并心情、标签和收藏", fill.metadata) { fill = fill.copy(metadata = it) }
-                Choice("按栏目补齐不重复的图片", fill.photos) { fill = fill.copy(photos = it) }
-                Choice("恢复已删除的普通日记", fill.removed) { fill = fill.copy(removed = it) }
+                Caption("默认保留已有内容。合并前会在本机创建独立的加密快照。")
+                RestoreChoices(fill, action == "fromZip") { fill = it }
                 if (action != "fromZip") Choice("跳过密码冲突的加密区", skip) { skip = it }
             }
         }
+    }
+}
+
+@Composable private fun ZipChoices(o: ZipOptions, change: (ZipOptions) -> Unit) {
+    Caption("仅影响本次 ZIP。原图可能自带拍摄位置，隐藏位置时建议同时关闭原图。")
+    Choice("图片", o.photos) { change(o.copy(photos = it)) }
+    if (o.photos) {
+        Choice("清除 JPEG 的 EXIF 和注释", o.stripExif) { change(o.copy(stripExif = it)) }
+        if (o.stripExif) Caption("仅支持 JPEG，其他格式将停止导出。去除方向信息可能影响图片显示。")
+    }
+    Choice("天气", o.weather) { change(o.copy(weather = it)) }
+    if (o.weather) Choice("地点与坐标", o.location) { change(o.copy(location = it)) }
+    Choice("标签", o.tags) { change(o.copy(tags = it)) }
+    Choice("收藏", o.favorite) { change(o.copy(favorite = it)) }
+    Choice("心情", o.mood) { change(o.copy(mood = it)) }
+    Choice("每日评分", o.score) { change(o.copy(score = it)) }
+    Choice("模板和自定义卡片（含隐藏项）", o.cards) { change(o.copy(cards = it)) }
+    Caption("内置栏目 · 排除改进时也会排除自动继承的计划")
+    for (i in displayOrder) Choice(sections[i], o.sections[i]) {
+        change(o.copy(sections = o.sections.changed(i, it)))
+    }
+    TextButton(onClick = { change(ZipOptions()) }) { Text("恢复全部") }
+}
+
+@Composable private fun RestoreChoices(fill: MergeOptions, zip: Boolean, change: (MergeOptions) -> Unit) {
+    val ctx = LocalContext.current
+    if (!zip) {
+        Choice("普通日记、天气和图片", fill.diaries) { change(fill.copy(diaries = it)) }
+        Choice("隐私日记", fill.privateDiary) { change(fill.copy(privateDiary = it)) }
+    }
+    if (fill.diaries || fill.privateDiary) {
+        Caption("日记日期范围（不限制复盘和笔记）")
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            TextButton(onClick = { pickDate(ctx, fill.startDay ?: LocalDate.now()) { change(fill.copy(startDay = it)) } }) {
+                Text(fill.startDay?.toString() ?: "开始日期")
+            }
+            TextButton(onClick = { pickDate(ctx, fill.endDay ?: LocalDate.now()) { change(fill.copy(endDay = it)) } }) {
+                Text(fill.endDay?.toString() ?: "结束日期")
+            }
+            TextButton(onClick = { change(fill.copy(startDay = null, endDay = null)) }) { Text("全部") }
+        }
+    }
+    if (!zip) {
+        Choice("复盘", fill.reviews) { change(fill.copy(reviews = it)) }
+        Choice("笔记本", fill.notebooks) { change(fill.copy(notebooks = it)) }
+        if (fill.notebooks) Input(fill.bookName, "指定笔记本全名（留空为全部）") { change(fill.copy(bookName = it)) }
+    }
+    if (fill.diaries) {
+        Choice("补齐空栏目和缺失快照", fill.text) { change(fill.copy(text = it)) }
+        Choice("补齐未评分日记", fill.score) { change(fill.copy(score = it)) }
+        Choice("合并心情、标签和收藏", fill.metadata) { change(fill.copy(metadata = it)) }
+        Choice("按栏目补齐不重复的图片", fill.photos) { change(fill.copy(photos = it)) }
+        Choice("恢复已删除的普通日记", fill.removed) { change(fill.copy(removed = it)) }
     }
 }

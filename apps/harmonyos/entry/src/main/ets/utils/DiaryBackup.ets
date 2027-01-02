@@ -10,7 +10,7 @@ import { DiaryStore } from '../database/DiaryStore'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { dayKey } from '../model/Diary'
 import { BackupStream } from './BackupStream'
-import { DiaryMerge, RestoreOptions, StoredDay } from './DiaryMerge'
+import { checkRestoreRange, DiaryMerge, RestoreOptions, StoredDay } from './DiaryMerge'
 import { importZip } from './DiaryZipImport'
 
 export async function writeBackup(fd: number, store: DiaryStore, password: string,
@@ -81,20 +81,20 @@ async function readBackup(fd: number, merge: DiaryMerge, password: string,
     }
     let marker = await stream.readText()
     if (marker === 'REVIEWS1') {
-      const before = await merge.recordCount(false)
-      merge.reviewsRead = await restoreReviews(stream, merge.transaction())
-      merge.reviewsAdded = await merge.recordCount(false) - before
+      const before = merge.options.reviews ? await merge.recordCount(false) : 0
+      merge.reviewsRead = await restoreReviews(stream, merge.transaction(), merge.options.reviews)
+      if (merge.options.reviews) merge.reviewsAdded = await merge.recordCount(false) - before
       marker = await stream.readText()
     }
     if (marker === 'PRIVATE1') {
-      if (await restorePrivate(stream, merge.transaction(), merge.skipConflicts)) merge.conflicts++
+      if (await restorePrivate(stream, merge)) merge.conflicts++
       marker = await stream.readText()
     }
     if (marker === 'BOOKS1') {
-      progress('正在恢复笔记本')
-      const before = await merge.recordCount(true)
+      progress(merge.options.notebooks ? '正在恢复笔记本' : '正在校验笔记本')
+      const before = merge.options.notebooks ? await merge.recordCount(true) : 0
       merge.notesRead = await restoreNotebooks(stream, merge)
-      merge.notesAdded = await merge.recordCount(true) - before
+      if (merge.options.notebooks) merge.notesAdded = await merge.recordCount(true) - before
     } else if (marker !== 'END') {
       throw new Error('Invalid notebook section')
     }
@@ -109,12 +109,14 @@ async function readBackup(fd: number, merge: DiaryMerge, password: string,
 export async function mergeFile(fd: number, store: DiaryStore, zip: boolean, password: string,
   progress: (message: string) => void, skipConflicts: boolean = false,
   options: RestoreOptions = new RestoreOptions(), check?: () => Promise<void>): Promise<string> {
+  checkRestoreRange(options)
   const tx = await DatabaseHelper.getInstance().getStore().createTransaction()
   const merge = new DiaryMerge(tx, store, skipConflicts, options)
   try {
     if (zip) await importZip(fd, merge, progress)
     else await readBackup(fd, merge, password, progress)
     if (check) await check()
+    if (merge.conflicts && !merge.skipConflicts) throw new Error('Protected conflict')
     if (options.preview) await tx.rollback()
     else await tx.commit()
   } catch (error) {

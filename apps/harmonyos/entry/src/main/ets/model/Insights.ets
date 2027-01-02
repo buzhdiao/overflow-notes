@@ -1,7 +1,9 @@
 import { TaskStats, tasks, PlanItem } from './Tasks'
-import { dayKey, localDay, previousDay } from './Diary'
+import { dayKey, localDay, previousDay, DIARY_SECTIONS, StoredCardAttachment } from './Diary'
+import { CardMetric } from './CardReport'
+import { cardData, cardText } from './Cards'
 
-export const PERIODS: string[] = ['week', 'month', 'year']
+export const PERIODS: string[] = ['week', 'month', 'quarter', 'year']
 export const SCORE_BANDS: string[] = ['0–59', '60–79', '80–89', '90–100']
 
 export function shiftDays(day: string, distance: number): string {
@@ -16,6 +18,7 @@ export function periodStart(kind: string, day: string, offset: number = 0): stri
   if (kind === 'week') return shiftDays(day, offset * 7 - (date.getDay() + 6) % 7)
   date.setDate(1)
   if (kind === 'year') date.setFullYear(date.getFullYear() + offset, 0)
+  else if (kind === 'quarter') date.setMonth((Math.floor(date.getMonth() / 3) + offset) * 3)
   else date.setMonth(date.getMonth() + offset)
   return dayKey(date)
 }
@@ -191,4 +194,70 @@ export class SearchResult {
   noteId: string = ''
   title: string = ''
   excerpt: string = ''
+}
+
+// 显示顺序和提示仅用于本机。所有正文读写仍然使用固定的 P、D、C、A 下标。
+export class ReviewLayout {
+  titles: string[] = ['计划', '执行', '检查', '改进']
+  hints: string[] = ['本期要达成什么目标？', '实际完成了什么？', '和计划相比，哪些地方值得保留？', '下一期准备怎样调整？']
+  order: number[] = [0, 1, 2, 3]
+  sources: string[] = ['4', '5', '6', '7', '3']
+}
+
+export function validLayout(layout: ReviewLayout): boolean {
+  return !!layout && Array.isArray(layout.titles) && layout.titles.length === 4 &&
+    layout.titles.every((value: string) => typeof value === 'string' && !!value.trim() && value.length <= 60) &&
+    Array.isArray(layout.hints) && layout.hints.length === 4 &&
+    layout.hints.every((value: string) => typeof value === 'string' && value.length <= 300) &&
+    Array.isArray(layout.order) && layout.order.length === 4 &&
+    [0, 1, 2, 3].every((index: number) => layout.order.includes(index)) &&
+    Array.isArray(layout.sources) && new Set<string>(layout.sources).size === layout.sources.length &&
+    layout.sources.every((id: string) => typeof id === 'string' && /^([3-7]|c-[A-Za-z0-9-]{1,62})$/.test(id))
+}
+
+export class ReviewSources {
+  labels: Map<string, string> = new Map<string, string>()
+  entries: Map<string, Map<string, string>> = new Map<string, Map<string, string>>()
+  metrics: Map<string, CardMetric> = new Map<string, CardMetric>()
+
+  constructor() {
+    for (const index of [4, 5, 6, 7, 3]) this.labels.set(String(index), DIARY_SECTIONS[index])
+  }
+
+  collect(day: string, fields: string[], cards: string): void {
+    const excerpts = new Map<string, string>()
+    fields.forEach((value: string, index: number) => {
+      const id = String(index + 3)
+      if (value.trim()) excerpts.set(id, DIARY_SECTIONS[index + 3] + '  ' + value.trim().slice(0, 160))
+    })
+    this.entries.set(day, excerpts)
+    const snapshot = cardData(cards)
+    if (!snapshot) return
+    for (const item of snapshot.template.items) {
+      if (!item.id.startsWith('c-')) continue
+      if (!this.labels.has(item.id)) this.labels.set(item.id, item.title)
+      const value = cardText(snapshot, item.id).trim()
+      const photos = snapshot.attachments?.filter((photo: StoredCardAttachment) => photo.id === item.id).length ?? 0
+      if (!value && !photos) continue
+      excerpts.set(item.id, item.title + '  ' + value.slice(0, 160) + (value ? item.unit || '' : '') +
+        (photos ? '  ' + photos + ' 张图片' : ''))
+      if (item.stats && (value || item.kind === 'photo')) {
+        const key = JSON.stringify([item.id, item.kind, item.unit || ''])
+        const metric = this.metrics.get(key) ?? new CardMetric(item)
+        metric.add(value, photos)
+        this.metrics.set(key, metric)
+      }
+    }
+  }
+
+  describe(day: string, layout: ReviewLayout): string {
+    const values = this.entries.get(day)
+    if (!values) return ''
+    const result: string[] = []
+    for (const id of layout.sources) {
+      const line = values.get(id)
+      if (line) result.push(line)
+    }
+    return result.join('\n')
+  }
 }

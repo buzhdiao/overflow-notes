@@ -73,6 +73,7 @@ const source =
   [
     'model/Diary',
     'model/Tasks',
+    'model/Cards',
     'model/DiaryPrompts',
     'database/DeferredPlan',
     'database/MediaStore',
@@ -87,7 +88,7 @@ const source =
     .join('\n') +
   '\n' +
   page +
-  '\nreturn {DiaryPage,DiaryHistory,DailyWeather,MediaStore,loadPrompts,savePrompts,migrateDiary,dayKey,previousDay,diaryPlanTest}'
+  '\nreturn {DiaryPage,DiaryHistory,DiarySaveService,validCards,validCardLibrary,remapCardPhotos,DailyWeather,MediaStore,loadPrompts,savePrompts,migrateDiary,dayKey,previousDay,diaryPlanTest}'
 const output = ts.transpileModule(source, {
   reportDiagnostics: true,
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
@@ -99,6 +100,10 @@ class Stub {
 const {
   DiaryPage,
   DiaryHistory,
+  DiarySaveService,
+  validCards,
+  validCardLibrary,
+  remapCardPhotos,
   DailyWeather,
   MediaStore,
   loadPrompts,
@@ -156,10 +161,14 @@ const {
   failure = 'ALTER TABLE diary_history ADD COLUMN lessons'
   await assert.rejects(migrateDiary(db))
   assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 4)
+  failure = 'ALTER TABLE diary_history ADD COLUMN card_text'
+  await assert.rejects(migrateDiary(db))
+  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 5)
+  assert.equal(sql.prepare("SELECT 1 FROM pragma_table_info('diary') WHERE name='cards'").get(), undefined)
   failure = ''
   await migrateDiary(db)
   await migrateDiary(db)
-  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 5)
+  assert.equal(sql.prepare('SELECT version FROM diary_schema').get().version, 6)
   const home = new DiaryPage()
   home.ready = true
   home.refreshDay = home.insightsController.flush = () => {}
@@ -168,7 +177,7 @@ const {
     assert.equal(url, 'pages/NotebookPage')
     books++
   } }
-  global.AppLock = { lock() {
+  global.AppLock = { touch() {}, lock() {
     home.appUnlocked = false
     home.gateChanged()
     home.resetDestination()
@@ -178,13 +187,13 @@ const {
   assert.equal(home.onBackPress(), true)
   assert.equal(home.destination, '')
   assert.equal(books, 0)
-  for (const target of ['diary', 'calendar', 'stats', 'books']) {
+  for (const target of ['diary', 'calendar', 'review', 'books']) {
     assert.equal(home.appUnlocked, false)
     home.destination = target
     home.appUnlocked = true
     home.gateChanged()
     assert.equal(home.destination, '')
-    assert.equal(home.tab, ['calendar', 'stats'].includes(target) ? target : '')
+    assert.equal(home.tab, ['calendar', 'review'].includes(target) ? target : '')
     assert.equal(books, target === 'books' ? 1 : 0)
     await home.navigate('home')
     assert.equal(home.tab, '')
@@ -195,6 +204,147 @@ const {
   page.armClock = page.autoBackup = page.configureSchedule = page.fetchWeather = () => {}
   const store = page.store,
     history = new DiaryHistory()
+  assert.equal((await store.read('2024-02-28')).cards, '')
+  assert.equal(await store.loadCardLibrary(), '')
+  const template = {
+    id: 'trial-day',
+    name: '锻炼',
+    version: 1,
+    items: [
+      { id: '4', kind: 'text', title: '随笔' },
+      { id: 'c-steps', kind: 'number', title: '步数', stats: true },
+      { id: 'c-comment', kind: 'text', title: '感想', hidden: true },
+    ],
+  }
+  const sample = {
+    v: 1,
+    template,
+    values: [
+      { id: 'c-steps', text: '0' },
+      { id: 'c-comment', text: '很开心' },
+    ],
+  }
+  const library = {
+    v: 1,
+    templates: [template],
+    defaultId: 'trial-day',
+    weekday: '',
+    weekend: '',
+    monthEnd: '',
+    dates: [{ day: '2024-02-29', id: 'trial-day' }],
+  }
+  assert(validCardLibrary(JSON.stringify(library)))
+  assert(!validCardLibrary(JSON.stringify({ ...library, values: [] })))
+  assert(!validCardLibrary(JSON.stringify({ ...library, templates: [{ ...template, values: [] }] })))
+  assert(!validCardLibrary(JSON.stringify({ ...library, weekday: 'missing' })))
+  assert(
+    !validCardLibrary(JSON.stringify({ ...library, dates: [{ day: '2023-02-29', id: 'trial-day' }] })),
+  )
+  const largeLibrary = structuredClone(library)
+  largeLibrary.templates[0].items[0].hint = '🌟'.repeat(50000)
+  await store.saveCardLibrary(JSON.stringify(largeLibrary))
+  assert.equal(await store.loadCardLibrary(), JSON.stringify(largeLibrary))
+  failure = 'INSERT INTO diary_card_library'
+  await assert.rejects(store.saveCardLibrary(JSON.stringify(library)))
+  failure = ''
+  assert.equal(await store.loadCardLibrary(), JSON.stringify(largeLibrary))
+  await store.saveCardLibrary(JSON.stringify(library))
+  await assert.rejects(store.saveCardLibrary(JSON.stringify(sample)))
+  assert.equal(await store.loadCardLibrary(), JSON.stringify(library))
+  const serialized = JSON.stringify(sample)
+  assert(validCards(serialized))
+  const photoSample = structuredClone(sample)
+  photoSample.template.items.push({ id: 'c-album', title: '相册', kind: 'photo' })
+  photoSample.attachments = [{ index: 1, id: 'c-album' }]
+  const bound = JSON.stringify(photoSample)
+  assert(validCards(bound, ['0_plan', '4_picture']))
+  assert(!validCards(bound, ['4_picture']))
+  assert(!validCards(bound, ['4_picture', '1_action']))
+  for (const index of [1.5, -1, '0']) {
+    assert(!validCards(JSON.stringify({ ...photoSample, attachments: [{ index, id: 'c-album' }] })))
+  }
+  assert(!validCards(bound.replace('"c-album"}]', '"4"}]')))
+  assert(
+    !validCards(
+      JSON.stringify({
+        ...photoSample,
+        attachments: photoSample.attachments.concat(photoSample.attachments),
+      }),
+    ),
+  )
+  assert.deepEqual(JSON.parse(remapCardPhotos(bound, [1, 0])).attachments, [{ index: 0, id: 'c-album' }])
+  assert.deepEqual(JSON.parse(remapCardPhotos(bound, [0])).attachments, [])
+  assert(validCards(serialized.replace('"0"', '"-0.25"')))
+  assert(validCards(serialized.replace('"0"', '""')))
+  for (const bad of [
+    ' ',
+    null,
+    '[]',
+    '{}',
+    serialized.replace('"0"', '"1e6"'),
+    serialized.replace('"number"', '"habit"').replace('"0"', '"2"'),
+    serialized.replace('"number"', '"rating"').replace('"0"', '"100.1"'),
+    serialized.replace('"number"', '"progress"').replace('"0"', '"-1"'),
+    serialized.replace('"text"', '"rating"'),
+    serialized.replace('"trial-day"', '"非 ASCII"'),
+    serialized.replace('"很开心"', JSON.stringify('🌟'.repeat(131072))),
+    JSON.stringify({ ...sample, values: [...sample.values, sample.values[0]] }),
+    JSON.stringify({ ...sample, values: [{ id: '4', text: '内置值' }] }),
+    JSON.stringify({ ...sample, values: [{ id: 'c-missing', text: '孤立值' }] }),
+    JSON.stringify({
+      ...sample,
+      template: { ...template, items: [...template.items, template.items[1]] },
+    }),
+    JSON.stringify({
+      ...sample,
+      template: {
+        ...template,
+        items: Array.from({ length: 65 }, (_, i) => ({ id: 'c-' + i, title: '卡', kind: 'text' })),
+      },
+    }),
+  ])
+    assert.equal(validCards(bad), false)
+  const cardDay = '2024-01-02'
+  const cardsOnly = await store.read(cardDay)
+  const writeQueue = new DiarySaveService(store)
+  cardsOnly.cards = '{}'
+  writeQueue.changed()
+  assert.equal(await writeQueue.flush(cardsOnly, () => {}), false)
+  await assert.rejects(store.save(cardsOnly))
+  assert.equal((await store.read(cardDay)).cards, '')
+  cardsOnly.cards = serialized
+  assert(cardsOnly.hasContent())
+  assert(await writeQueue.flush(cardsOnly, () => {}))
+  const indexText = () => sql.prepare('SELECT card_text FROM diary WHERE day=?').get(cardDay).card_text
+  assert.equal(indexText(), '0\n很开心')
+  await history.snapshot(cardDay)
+  cardsOnly.cards = serialized.replace('很开心', '今天累了')
+  await store.save(cardsOnly)
+  const [firstVersion] = await history.list(cardDay, false)
+  assert(firstVersion.snippet.includes('很开心'))
+  assert(
+    (await history.compare(firstVersion)).some(
+      (change) => change.current.includes('今天累了') && change.previous.includes('很开心'),
+    ),
+  )
+  sql.prepare("UPDATE diary_history SET cards='{}' WHERE id=?").run(firstVersion.id)
+  await assert.rejects(history.restore(firstVersion))
+  assert.equal(indexText(), '0\n今天累了')
+  sql.prepare("UPDATE diary_history SET cards=?,card_text='' WHERE id=?").run(serialized, firstVersion.id)
+  await history.restore(firstVersion)
+  assert.equal(indexText(), '0\n很开心')
+  assert.equal((await store.read(cardDay)).cards, serialized)
+  await history.remove(cardDay)
+  assert.equal((await store.read(cardDay)).cards, '')
+  assert.equal(indexText(), '')
+  const [removedVersion] = await history.list('', true)
+  await history.restore(removedVersion)
+  assert.equal((await store.read(cardDay)).cards, serialized)
+  assert.equal(indexText(), '0\n很开心')
+  await store.saveCardLibrary('')
+  sql.prepare('DELETE FROM diary WHERE day=?').run(cardDay)
+  sql.prepare('DELETE FROM diary_history WHERE day=?').run(cardDay)
+  console.log('卡片校验、模板库、保存重试、历史版本与回收站恢复通过')
   assert.equal((await store.read('2024-02-25')).removed, true)
   assert.equal((await store.read('2024-02-26')).removed, false)
   assert.equal((await store.observation('2024-02-27')).status, 'legacy')
@@ -238,7 +388,8 @@ const {
   entry.mood = '😊 开心'
   entry.tags = ['生活', '读书']
   entry.favorite = true
-  entry.photos = ['4_keep', '4_delete']
+  entry.photos = ['4_delete', '4_keep']
+  entry.cards = bound
   await store.save(entry)
   sql.exec("INSERT INTO diary_images VALUES ('4_keep',0,x'01'),('4_delete',0,x'02'),('orphan',0,x'03')")
   const media = new MediaStore()
@@ -291,7 +442,9 @@ const {
   assert.equal((await store.read(day)).mood, '😊 开心')
   assert.equal((await store.read(day)).fields[4], '随笔')
   await page.selectDay(day)
+  assert.equal((await store.read(day)).cards,bound)
   await page.removePhoto('4_delete')
+  assert.deepEqual(JSON.parse((await store.read(day)).cards).attachments,[{index:0,id:'c-album'}])
   await history.purge()
   assert.equal(sql.prepare('SELECT COUNT(*) AS n FROM diary_images').get().n, 2)
   sql.exec('UPDATE diary_history SET recorded=1')

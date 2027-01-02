@@ -54,34 +54,28 @@ export async function writeNotebooks(stream: BackupStream): Promise<void> {
 
 export async function restoreNotebooks(stream: BackupStream, merge: DiaryMerge): Promise<number> {
   const tx = merge.transaction()
-  const existing = new Map<string, StoredBook>()
-  const rows = await DatabaseHelper.getInstance().getStore().querySql('SELECT id,name,salt,proof FROM notebooks')
-  try {
-    while (rows.goToNextRow()) {
-      const book: StoredBook = {
-        id: rows.getString(0), name: rows.getString(1), salt: rows.getString(2), proof: rows.getString(3)
-      }
-      existing.set(book.id, book)
-    }
-  } finally {
-    rows.close()
-  }
   let count = 0
   let text = await stream.readText()
   while (text !== 'END') {
     const book = JSON.parse(text) as StoredBook
-    const local = existing.get(book.id)
     if (typeof book.name !== 'string' || !book.name || typeof book.id !== 'string' || !book.id ||
       typeof book.salt !== 'string' || typeof book.proof !== 'string' ||
       (!!book.salt !== !!book.proof)) throw new Error('Invalid notebook')
-    const conflict = !!local && (local.salt !== book.salt || local.proof !== book.proof)
-    if (conflict) {
-      if (!merge.skipConflicts) throw new Error('Protected conflict')
-      merge.conflicts++
-    }
-    if (!local) {
-      await tx.execute('INSERT INTO notebooks VALUES (?, ?, ?, ?)', [book.id, book.name, book.salt, book.proof])
-      existing.set(book.id, book)
+    const selected = merge.options.notebooks && (!merge.options.bookName || book.name === merge.options.bookName)
+    let conflict = false
+    if (selected) {
+      const rows = await tx.querySql('SELECT salt,proof FROM notebooks WHERE id=?', [book.id])
+      let exists = false
+      try {
+        exists = rows.goToFirstRow()
+        conflict = exists && (rows.getString(0) !== book.salt || rows.getString(1) !== book.proof)
+      } finally {
+        rows.close()
+      }
+      if (conflict) merge.conflicts++
+      if (!exists) {
+        await tx.execute('INSERT INTO notebooks VALUES (?, ?, ?, ?)', [book.id, book.name, book.salt, book.proof])
+      }
     }
     text = await stream.readText()
     while (text !== 'NEXT') {
@@ -91,7 +85,7 @@ export async function restoreNotebooks(stream: BackupStream, merge: DiaryMerge):
         !Number.isSafeInteger(note.updated)) {
         throw new Error('Invalid note')
       }
-      if (!conflict) {
+      if (selected && !conflict) {
         await tx.execute(`INSERT OR IGNORE INTO notes
           (book_id,note_uuid,title,content,pinned,tags,created_at,updated_at,type) VALUES (?,?,?,?,?,?,?,?,'note')`,
           [book.id, note.id, note.title, note.content, note.pinned, note.tags, note.created, note.updated])

@@ -85,6 +85,11 @@ class PortableTest {
             val lib = if (ext == "zip") ZipFile(input).use { readZip(it, media) }
                 else input.inputStream().use { readBackup(it, media, password) }
             assertEquals(3, lib.days.size)
+            val layout = lib.days.first().layout
+            assertEquals("daily", layout.id)
+            assertEquals("c-note", layout.attachments[0])
+            assertEquals("0", layout.custom.single { it.id == "c-energy" }.text)
+            assertEquals("<script>随想 & 🌟</script>", layout.custom.single { it.id == "c-note" }.text)
             assertEquals(0, lib.days.first().score)
             assertNull(lib.days[1].score)
             assertEquals("A<&>😀", lib.days.first().fields[4])
@@ -96,7 +101,10 @@ class PortableTest {
             if (ext == "pdca") {
                 assertEquals(2, lib.notes.size)
                 assertEquals(2, lib.privateRows.size)
-                assertEquals(1, lib.reviews.size)
+                assertEquals(2, lib.reviews.size)
+                val quarter = lib.reviews.single { it.getString("kind") == "quarter" }
+                assertEquals("2025-04-01", quarter.getString("start"))
+                assertEquals("季度改进", quarter.getJSONArray("fields").getString(3))
                 val book = lib.books.single { it.getString("id") == "private" }
                 val key = Secrets.derive("迁移密码😀1234", Secrets.decode(book.getString("salt")))
                 assertEquals(proofFor("private"), Secrets.open(key, "private", book.getString("proof")))

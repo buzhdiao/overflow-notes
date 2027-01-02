@@ -145,12 +145,68 @@ suspend fun captureWeather(app: DiaryApp) {
     }
 }
 
+private val regularCopy = Regex("""(?:auto|weekly|monthly)-[0-9]{4}-[0-9]{2}-[0-9]{2}[.]pdca""")
+private val safetyCopy = Regex("""before-restore-[0-9]+[.]pdca""")
+
 fun localFiles(app: DiaryApp) = app.noBackupFilesDir.listFiles().orEmpty()
-    .filter { it.name.matches(Regex("""auto-\d{4}-\d\d-\d\d\.pdca""")) }.sortedByDescending { it.name }
+    .filter { regularCopy.matches(it.name) || safetyCopy.matches(it.name) }.sortedByDescending { it.lastModified() }
+
+fun backupLabel(file: File): String {
+    val kind = when {
+        file.name.startsWith("weekly-") -> "每周"
+        file.name.startsWith("monthly-") -> "每月"
+        file.name.startsWith("before-restore-") -> "恢复前"
+        else -> "每日"
+    }
+    val stamp = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+    return "$kind · ${stamp.format(java.util.Date(file.lastModified()))} · ${maxOf(1L,file.length()/1024)} KB"
+}
 
 fun localBackup(app: DiaryApp, force: Boolean = false) {
+    if (!force && app.store.setting("auto") != "1") return
+    val today = LocalDate.now()
+    val daily = File(app.noBackupFilesDir, "auto-$today.pdca")
+    writeLocalCopy(app, daily)
+    localFiles(app).filter { it.name.startsWith("auto-") }.sortedByDescending { it.name }
+        .drop(7).filterNot { it == daily }.forEach { it.delete() }
+    if (app.store.setting("extended") == "1") {
+        retainPeriod(daily, today, "weekly", 4)
+        retainPeriod(daily, today, "monthly", 12)
+    }
+}
+
+// Retain a verified, encrypted snapshot. Rotate only after the new file is durable.
+internal fun retainPeriod(daily: File, today: LocalDate, kind: String, limit: Int) {
+    val dir = requireNotNull(daily.parentFile)
+    val target = File(dir, "$kind-$today.pdca")
+    val temp = File.createTempFile(kind, ".tmp", dir)
+    try {
+        daily.inputStream().use { input ->
+            temp.outputStream().use { output -> input.copyTo(output); output.fd.sync() }
+        }
+        check(temp.length() == daily.length() && temp.renameTo(target))
+    } finally { temp.delete() }
+    val dates = dir.listFiles().orEmpty().filter { it.name.startsWith("$kind-") && regularCopy.matches(it.name) }
+        .sortedByDescending { it.name }
+    val seen = mutableSetOf<LocalDate>()
+    for (file in dates) {
+        val day = LocalDate.parse(file.nameWithoutExtension.substringAfter('-'))
+        val start = if (kind == "weekly") day.with(DayOfWeek.MONDAY) else day.withDayOfMonth(1)
+        if ((!seen.add(start) || seen.size > limit) && file != target) file.delete()
+    }
+}
+
+fun safetyBackup(app: DiaryApp, source: File?) {
+    val file = File(app.noBackupFilesDir, "before-restore-${System.currentTimeMillis()}.pdca")
+    check(!file.exists())
+    writeLocalCopy(app, file)
+    val copies = localFiles(app).filter { safetyCopy.matches(it.name) }
+    val previous = source?.takeIf { it in copies } ?: copies.firstOrNull { it != file }
+    copies.filterNot { it == file || it == previous }.forEach { it.delete() }
+}
+
+private fun writeLocalCopy(app: DiaryApp, target: File) {
     val store = app.store
-    if (!force && store.setting("auto") != "1") return
     val password = store.setting("autoKey").ifEmpty {
         Secrets.encode(Secrets.random()).also { store.set("autoKey", it) }
     }
@@ -161,7 +217,6 @@ fun localBackup(app: DiaryApp, force: Boolean = false) {
             override fun read(name: String, part: Int): ByteArray? = null
             override fun write(name: String, part: Int, data: ByteArray) {}
         }, password) }
-        check(temp.renameTo(File(app.noBackupFilesDir, "auto-${LocalDate.now()}.pdca")))
-        localFiles(app).drop(7).forEach { it.delete() }
+        check(temp.renameTo(target))
     } finally { temp.delete() }
 }

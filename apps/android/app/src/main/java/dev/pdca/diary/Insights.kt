@@ -102,24 +102,74 @@ fun streak(dates: Set<LocalDate>, end: LocalDate): Int {
     val source by produceState("", kind, start) {
         value = withContext(vm.app.disk) {
             val row = vm.app.store.get("review", "$kind:$start")
-            val prior = when (kind) {
-                "week" -> start.minusWeeks(1)
-                "month" -> start.minusMonths(1)
-                else -> start.minusYears(1)
-            }
-            val priorAction = vm.app.store.get("review", "$kind:$prior")?.list("fields")?.get(3)
-            if (row?.optInt("manual") != 1 && priorAction != null) priorAction else row?.list("fields")?.first().orEmpty()
+            val prior = shiftReview(kind, start, -1)
+            reviewFields(row, vm.app.store.get("review", "$kind:$prior")).first()
         }
     }
     val tasks = source.lines().mapNotNull(Task::parse).filter { it.state == " " }
     if (tasks.isEmpty()) return
     var open by remember { mutableStateOf(false) }
-    val label = when (kind) { "week" -> "周"; "month" -> "月"; else -> "年" }
+    val label = reviewKinds.getValue(kind)
     TextButton(onClick = { open = !open }) { Text("从${label}计划选取 · $start") }
     if (open) tasks.forEach { task ->
         val added = appendGoals(current, task.line())
         TextButton(enabled = added != current && !vm.busy, onClick = { update(added) }) {
             Text((if (added == current) "已添加  " else "＋  ") + task.text)
+        }
+    }
+}
+
+internal fun metricSeries(days: List<Day>, field: String = "") =
+    days.asSequence().filterNot { it.removed }.sortedBy { it.date }
+        .flatMap { day -> day.layout.custom.asSequence()
+            .filter { it.stats && (field.isEmpty() || field == it.id) && it.text.isNotBlank() }
+            .map { day.date to it } }
+        .groupBy { (_, item) -> Triple(item.id, item.kind, item.unit) }
+
+@Composable fun MetricSummary(days: List<Day>, field: String = "") {
+    val series = remember(days, field) { metricSeries(days, field) }
+    val ink = MaterialTheme.colorScheme.primary
+    for ((_, records) in series) {
+        val item = records.last().second
+        val numbers = records.mapNotNull { (day, value) ->
+            value.text.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { day.toEpochDay() to it }
+        }
+        if (item.kind !in listOf("number","rating","progress","habit","mood","check")) continue
+        CardBlock {
+            Heading("${item.title} · ${records.size} 次记录")
+            when (item.kind) {
+                "mood" -> Caption(records.groupingBy { it.second.text }.eachCount().entries
+                    .sortedByDescending { it.value }.joinToString("   ") { "${it.key} ${it.value} 天" })
+                "check" -> {
+                    val tasks = records.flatMap { it.second.text.lines().mapNotNull(Task::parse) }
+                    Caption("已完成 ${tasks.count { it.state == "x" }} / ${tasks.size} 项")
+                }
+                "habit" -> {
+                    val done = records.filter { it.second.text == "1" }.mapTo(mutableSetOf()) { it.first }
+                    Caption("完成 ${done.size} 天  ·  截至 ${records.last().first} 连续 ${streak(done, records.last().first)} 天")
+                }
+                else -> if (numbers.isNotEmpty()) {
+                    val values = numbers.map { it.second }
+                    val low = values.min()
+                    val high = values.max()
+                    val scale = maxOf(kotlin.math.abs(low), kotlin.math.abs(high), 1.0)
+                    val span = high / scale - low / scale
+                    val range = maxOf(1L, numbers.last().first - numbers.first().first)
+                    fun fmt(value: Double) = "%.2f".format(value) + item.unit
+                    Caption("均值 ${fmt(values.average())}  ·  最低 ${fmt(low)}  ·  最高 ${fmt(high)}")
+                    Canvas(Modifier.fillMaxWidth().padding(6.dp).height(80.dp)) {
+                        var last: Offset? = null
+                        for ((day, number) in numbers) {
+                            val fraction = if (span == 0.0) 0.5 else (high / scale - number / scale) / span
+                            val point = Offset(size.width * (day - numbers.first().first) / range, size.height * fraction.toFloat())
+                            last?.let { drawLine(ink, it, point, 2.dp.toPx()) }
+                            drawCircle(ink, 3.dp.toPx(), point)
+                            last = point
+                        }
+                    }
+                    Caption("${records.first().first} 至 ${records.last().first}")
+                }
+            }
         }
     }
 }

@@ -16,6 +16,7 @@ export function validReviewPeriod(kind: string, start: string): boolean {
   if (dayKey(date) !== start) return false
   if (kind === 'week') return date.getDay() === 1
   if (kind === 'month') return date.getDate() === 1
+  if (kind === 'quarter') return date.getDate() === 1 && date.getMonth() % 3 === 0
   return kind === 'year' && date.getMonth() === 0 && date.getDate() === 1
 }
 
@@ -41,7 +42,8 @@ export async function writeReviews(stream: BackupStream): Promise<void> {
   }
 }
 
-export async function restoreReviews(stream: BackupStream, tx: relationalStore.Transaction): Promise<number> {
+export async function restoreReviews(stream: BackupStream, tx: relationalStore.Transaction,
+  selected: boolean): Promise<number> {
   let count = 0
   let text = await stream.readText()
   while (text !== 'ENDREVIEWS') {
@@ -49,10 +51,12 @@ export async function restoreReviews(stream: BackupStream, tx: relationalStore.T
     if (!validReviewPeriod(item.kind, item.start) || (item.manual !== 0 && item.manual !== 1) ||
       !Array.isArray(item.fields) || item.fields.length !== 4 ||
       item.fields.some((field: string) => typeof field !== 'string')) throw new Error('Invalid review')
-    await tx.execute(`INSERT OR IGNORE INTO diary_reviews
-      (kind,start_day,plan,action,review,improve,manual_plan) VALUES (?,?,?,?,?,?,?)`,
-      [item.kind, item.start, item.fields[0], item.fields[1], item.fields[2], item.fields[3], item.manual])
-    count++
+    if (selected) {
+      await tx.execute(`INSERT OR IGNORE INTO diary_reviews
+        (kind,start_day,plan,action,review,improve,manual_plan) VALUES (?,?,?,?,?,?,?)`,
+        [item.kind, item.start, item.fields[0], item.fields[1], item.fields[2], item.fields[3], item.manual])
+      count++
+    }
     text = await stream.readText()
   }
   return count

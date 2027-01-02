@@ -1,9 +1,42 @@
+import { AppLock } from '../database/AppLock'
 import { promptAction } from '@kit.ArkUI'
 import { common } from '@kit.AbilityKit'
 import { PrivacyGuard } from '../common/PrivacyGuard'
 import { PrivateDiary, PrivateVersion } from '../database/PrivateDiary'
 import { DiaryPalette } from '../model/DiaryPalette'
 import { DiaryFormat } from '../model/DiaryFormat'
+
+// 结构只在独立隐私密文内出现，普通模板和索引均不持有卡片名称。
+interface SecretItem {
+  title: string
+  text: string
+}
+interface SecretPage {
+  body: string
+  items: SecretItem[]
+}
+const SECRET_HEADER = 'PDCA-PRIVATE-CARDS:1\n'
+
+function readSecretPage(raw: string): SecretPage {
+  if (raw.startsWith(SECRET_HEADER)) {
+    try {
+      const page = JSON.parse(raw.slice(SECRET_HEADER.length)) as SecretPage
+      if (Object.keys(page).length === 2 && typeof page.body === 'string' && Array.isArray(page.items) &&
+        page.items.every((item: SecretItem) => Object.keys(item).length === 2 &&
+          typeof item.title === 'string' && typeof item.text === 'string')) {
+        return page
+      }
+    } catch (_) {
+      // 旧版自由文本也可能以同一行开头。
+    }
+  }
+  return { body: raw, items: [] }
+}
+
+function secretPreview(raw: string): string {
+  const page = readSecretPage(raw)
+  return [page.body, ...page.items.map((item: SecretItem) => item.title + '\n' + item.text)].join('\n')
+}
 
 // 重新三击时，先等上一会话的最后一笔写入完成。
 let finishing: Promise<void> = Promise.resolve()
@@ -17,6 +50,7 @@ export struct PrivateDiaryPanel {
   @State versions: PrivateVersion[] = []
   @State stage: string = 'opening'
   @State text: string = ''
+  @State secrets: SecretItem[] = []
   @State password: string = ''
   @State next: string = ''
   @State repeat: string = ''
@@ -30,6 +64,55 @@ export struct PrivateDiaryPanel {
   private writing: number = -1
   private pending?: Promise<void>
   private format: DiaryFormat = new DiaryFormat()
+
+  loadSecret(raw: string): void {
+    const page = readSecretPage(raw)
+    this.text = page.body
+    this.secrets = page.items
+  }
+
+  secretText(): string {
+    if (!this.secrets.length && !this.text.startsWith(SECRET_HEADER)) return this.text
+    const page: SecretPage = { body: this.text, items: this.secrets }
+    return SECRET_HEADER + JSON.stringify(page)
+  }
+
+  changeSecret(): void {
+    AppLock.touch()
+    this.revision++
+    this.message = '待保存'
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => { this.save() }, 400)
+  }
+
+  updateItem(index: number, title: string, text: string): void {
+    if (this.stage !== 'editor' || !this.vault) return
+    const item: SecretItem = { title: title, text: text }
+    this.secrets[index] = item
+    this.changeSecret()
+  }
+
+  moveItem(index: number, step: number): void {
+    const items = this.secrets.slice()
+    const item = items.splice(index, 1)[0]
+    items.splice(index + step, 0, item)
+    this.secrets = items
+    this.changeSecret()
+  }
+
+  removeItem(index: number): void {
+    const vault = this.vault
+    AlertDialog.show({
+      title: '删除这张私密卡片？',
+      message: '删除后将同步保存当天的隐私日记。',
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '删除', action: () => {
+        if (this.vault !== vault || this.stage !== 'editor') return
+        this.secrets.splice(index, 1)
+        this.changeSecret()
+      } }
+    })
+  }
 
   aboutToAppear(): void {
     this.start()
@@ -67,9 +150,9 @@ export struct PrivateDiaryPanel {
     this.vault = undefined
     clearTimeout(this.timer)
     if (this.revision !== this.saved && this.revision !== this.writing) {
-      vault.save(this.text).catch(() => {})
+      vault.save(this.secretText()).catch(() => {})
     }
-    this.text = ''
+    this.loadSecret('')
     this.versions = []
     this.clearPasswords()
     this.message = ''
@@ -101,7 +184,7 @@ export struct PrivateDiaryPanel {
       } else {
         const text = await vault.unlock(this.password, setup)
         if (this.vault !== vault) return
-        this.text = text
+        this.loadSecret(text)
         this.stage = 'editor'
         if (vault.recovered) {
           this.revision++
@@ -128,7 +211,7 @@ export struct PrivateDiaryPanel {
     try {
       if (this.writing !== revision || !this.pending) {
         this.writing = revision
-        this.pending = vault.save(this.text)
+        this.pending = vault.save(this.secretText())
       }
       await this.pending
       if (vault !== this.vault) return false
@@ -177,7 +260,7 @@ export struct PrivateDiaryPanel {
       if (this.vault !== vault) return
       this.versions = []
       this.stage = 'editor'
-      this.text = text
+      this.loadSecret(text)
       this.message = text ? '已恢复' : '已移至回收站'
     } catch (_) {
       if (this.vault === vault) this.message = '写入失败，请重试'
@@ -226,7 +309,7 @@ export struct PrivateDiaryPanel {
     try {
       await vault.eraseDay()
       if (this.vault === vault) {
-        this.text = ''
+        this.loadSecret('')
         this.versions = []
         this.stage = 'editor'
         this.message = '已清除当日隐私记录'
@@ -272,7 +355,7 @@ export struct PrivateDiaryPanel {
         ListItem() {
           Column({ space: 10 }) {
             Text(new Date(item.recorded).toLocaleString()).fontColor(this.colors.muted)
-            Text(item.text).fontColor(this.colors.ink).fontSize(this.format.size).copyOption(CopyOptions.None)
+            Text(secretPreview(item.text)).fontColor(this.colors.ink).fontSize(this.format.size).copyOption(CopyOptions.None)
             Button('恢复此版本').backgroundColor(this.colors.accent).fontColor(this.colors.onAccent)
               .onClick(() => { this.apply(item.text, this.stage === 'trash' ? item.id : 0) })
           }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(this.colors.paper)
@@ -299,24 +382,42 @@ export struct PrivateDiaryPanel {
         .onClick(() => { this.browse(false) })
       Button('回收站').fontColor(this.colors.accent).backgroundColor(this.colors.soft)
         .onClick(() => { this.browse(true) })
-      if (this.text) {
+      if (this.text || this.secrets.length) {
         Button('删除').fontColor(this.colors.ink).backgroundColor(this.colors.soft)
           .onClick(() => { this.confirmDelete() })
       }
     }.width('100%')
-    TextArea({ text: this.text, placeholder: '写下只想留给自己的话…' })
-      .backgroundColor(this.colors.paper).fontColor(this.colors.ink).fontSize(this.format.size)
-      .fontWeight(this.format.bold ? FontWeight.Bold : FontWeight.Normal)
-      .lineHeight(Math.round(this.format.size * this.format.spacing) + 'fp')
-      .width('100%').layoutWeight(1).padding(16).copyOption(CopyOptions.None)
-      .onChange((value: string) => {
-        if (this.stage !== 'editor' || value === this.text) return
-        this.text = value
-        this.revision++
-        this.message = '待保存'
-        clearTimeout(this.timer)
-        this.timer = setTimeout(() => { this.save() }, 400)
-      })
+    Scroll() {
+      Column({ space: 12 }) {
+        TextArea({ text: this.text, placeholder: '写下只想留给自己的话…' })
+          .backgroundColor(this.colors.paper).fontColor(this.colors.ink).fontSize(this.format.size)
+          .fontWeight(this.format.bold ? FontWeight.Bold : FontWeight.Normal)
+          .lineHeight(Math.round(this.format.size * this.format.spacing) + 'fp')
+          .width('100%').constraintSize({ minHeight: 160 }).padding(16).copyOption(CopyOptions.None)
+          .onChange((value: string) => {
+            if (this.stage !== 'editor' || value === this.text) return
+            this.text = value
+            this.changeSecret()
+          })
+        ForEach(this.secrets, (item: SecretItem, index: number) => {
+          Column({ space: 8 }) {
+            TextInput({ text: this.secrets[index].title, placeholder: '私密卡片标题' })
+              .copyOption(CopyOptions.None).enableAutoFill(false)
+              .onChange((title: string) => { this.updateItem(index, title, this.secrets[index].text) })
+            TextArea({ text: this.secrets[index].text, placeholder: '仅在本隐私日记内显示' })
+              .copyOption(CopyOptions.None).fontSize(this.format.size).constraintSize({ minHeight: 100 })
+              .onChange((value: string) => { this.updateItem(index, this.secrets[index].title, value) })
+            Row({ space: 8 }) {
+              Button('上移').enabled(index > 0).onClick(() => { this.moveItem(index, -1) })
+              Button('下移').enabled(index + 1 < this.secrets.length).onClick(() => { this.moveItem(index, 1) })
+              Button('删除').onClick(() => { this.removeItem(index) })
+            }
+          }.padding(12).borderRadius(16).backgroundColor(this.colors.paper)
+        }, (item: SecretItem, index: number) => String(index))
+        Button('＋ 私密文本卡片').backgroundColor(this.colors.soft).fontColor(this.colors.accent)
+          .onClick(() => { this.updateItem(this.secrets.length, '', '') })
+      }.width('100%')
+    }.layoutWeight(1)
   }
 
   @Builder

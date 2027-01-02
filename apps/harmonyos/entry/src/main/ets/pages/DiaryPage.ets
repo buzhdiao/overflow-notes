@@ -1,3 +1,6 @@
+import { CardManager } from '../components/CardManager'
+import { CardEditor } from '../components/CardEditor'
+import { CardEdit, CardUndo, emptyCardIds, builtInCards, attachPhotos, cardPhotos, CardBack, CardValue, CardItem, CardTemplate, CardSnapshot, CardLibrary, applyTemplate, cardData, cardText, cardTint, copyTemplate, defaultCards, encodeCards, openCards, readLibrary, setCardText, standardCards } from '../model/Cards'
 import { DiaryHome } from '../components/DiaryHome'
 import { DiaryHeader } from '../components/DiaryHeader'
 import { DiaryNavigation } from '../components/DiaryNavigation'
@@ -26,10 +29,10 @@ import { diaryWords } from '../model/Tasks'
 import { DiaryFormat } from '../model/DiaryFormat'
 import { DiaryFormatPanel } from '../components/DiaryFormatPanel'
 import { DiarySpeech } from '../common/DiarySpeech'
-import { pickPhotos } from '../common/DiaryPhotos'
+import { discardPhoto, pickPhotos } from '../common/DiaryPhotos'
 import { common } from '@kit.AbilityKit'
 import { DiaryStore } from '../database/DiaryStore'
-import { validScore, Diary, DailyWeather, dayKey, localDay, nextOne, DIARY_ORDER } from '../model/Diary'
+import { remapCardPhotos, validScore, Diary, DailyWeather, dayKey, localDay, nextOne, previousDay } from '../model/Diary'
 import { backgroundAllowed, collectToday } from '../common/DiaryWeather'
 import { scheduleDaily } from '../common/DailySchedule'
 
@@ -61,7 +64,20 @@ struct DiaryPage {
   @State @Watch('resumeDaily') panel: string = ''
   @State @Watch('resumeDaily') tab: string = ''
   @State @Watch('resumeDaily') privateOpen: boolean = false
-  @State collapsed: number[] = []
+  @State collapsed: string[] = []
+  @State cards: CardSnapshot = new CardSnapshot(standardCards())
+  @State library: CardLibrary = defaultCards()
+  @State cardVersion: number = 0
+  @State hiddenList: boolean = false
+  @State undoTemplate: CardTemplate | null = null
+  @State focusCard: string = ''
+  @State customSpeech: string = ''
+  private edits: CardUndo = new CardUndo()
+  @State canUndo: boolean = false
+  @State canRedo: boolean = false
+  private cardBack: CardBack = new CardBack()
+  private yesterday: CardSnapshot | null = null
+  private positions: Map<string, number> = new Map<string, number>()
   @State pending: boolean = false
   private insightsController: InsightsController = new InsightsController()
   private following: boolean = true
@@ -98,10 +114,11 @@ struct DiaryPage {
     if (this.appUnlocked) {
       const target = this.destination
       this.destination = ''
-      if (target === 'calendar' || target === 'stats') this.tab = target
+      if (target === 'calendar' || target === 'review' || target === 'stats') this.tab = target
       if (target === 'books') this.enterBooks()
       else if (this.visible) this.refreshDay()
     } else {
+      this.clearEdits()
       this.privateOpen = false
       this.expanded = ''
       this.cancelSpeech()
@@ -160,6 +177,10 @@ struct DiaryPage {
       this.insightsController.back()
       return true
     }
+    if (this.panel === 'cards') {
+      this.cardBack.close()
+      return true
+    }
     if (this.panel) {
       this.panel = this.panel === 'settings' ? '' : 'settings'
       return true
@@ -170,6 +191,10 @@ struct DiaryPage {
     }
     if (this.listening >= 0) {
       this.cancelSpeech()
+      return true
+    }
+    if (this.focusCard) {
+      this.focusCard = ''
       return true
     }
     AppLock.lock()
@@ -205,6 +230,14 @@ struct DiaryPage {
       await this.store.ensureDay(day)
       const observation = await this.store.observation(day)
       const next = await this.store.read(day)
+      const library = readLibrary(await this.store.loadCardLibrary())
+      const prior = await this.store.read(previousDay(day))
+      const yesterday = prior.removed ? null : cardData(prior.cards)
+      const snapshot = openCards(next, library, yesterday)
+      this.library = library
+      this.yesterday = yesterday
+      this.undoTemplate = null
+      this.resetCards(snapshot)
 
       this.expanded = ''
       this.entry = next
@@ -304,6 +337,8 @@ struct DiaryPage {
       if (target === 'settings' || target === 'private') {
         this.privateOpen = target === 'private'
         this.panel = this.privateOpen ? '' : 'settings'
+      } else if (target === 'cards') {
+        this.panel = 'cards'
       } else if (target === 'books') {
         await router.pushUrl({ url: 'pages/NotebookPage' })
       } else {
@@ -371,8 +406,64 @@ struct DiaryPage {
     }
   }
 
-  change(index: number, text: string): void {
+  clearEdits(): void {
+    this.edits = new CardUndo()
+    this.updateEdits()
+  }
+
+  updateEdits(): void {
+    this.canUndo = this.edits.past.length > 0
+    this.canRedo = this.edits.future.length > 0
+  }
+
+  editStep(redo: boolean): void {
+    if (this.busy || this.listening >= 0 || !this.appUnlocked) return
+    this.edits.step(redo, (edit: CardEdit, value: string) => {
+      if (edit.id.startsWith('c-')) {
+        if (!this.changeCard(edit.id, value, false)) return false
+      } else {
+        this.change(Number(edit.id), value, false)
+        if (edit.id === '0') this.entry.manualPlan = redo || edit.manual
+      }
+      this.jumpCard(edit.id)
+      return true
+    })
+    this.updateEdits()
+  }
+
+  async quickJournal(): Promise<void> {
+    if (this.listening >= 0 || this.busy || !this.appUnlocked) return
+    if (!this.visibleCards(false).some((item: CardItem) => item.id === '4')) {
+      const template = copyTemplate(this.cards.template)
+      const journal = template.items.find((item: CardItem) => item.id === '4')
+      if (journal) journal.hidden = false
+      else template.items.unshift(builtInCards([4])[0])
+      if (!await this.applyCards(template) || !this.appUnlocked) return
+    }
+    this.focusOn('4')
+  }
+
+  emptyLabel(): string {
+    const ids = emptyCardIds(this.cards, this.entry)
+    return ids.length && ids.every((id: string) => this.collapsed.includes(id)) ? '展开空卡' : '折叠空卡'
+  }
+
+  foldEmpty(): void {
+    const ids = emptyCardIds(this.cards, this.entry)
+    if (!ids.length) {
+      this.notify('没有空白卡片')
+      return
+    }
+    const rest = this.collapsed.filter((id: string) => !ids.includes(id))
+    this.collapsed = ids.every((id: string) => this.collapsed.includes(id)) ? rest : rest.concat(ids)
+  }
+
+  change(index: number, text: string, remember: boolean = true): void {
     if (this.busy || text === this.entry.fields[index]) return
+    if (remember) {
+      this.edits.remember(String(index), this.entry.fields[index], text, this.entry.manualPlan)
+      this.updateEdits()
+    }
     if (index === 0) this.entry.manualPlan = true
     const fields = this.entry.fields.slice()
     fields[index] = text
@@ -387,7 +478,146 @@ struct DiaryPage {
     this.scheduleSave()
   }
 
+  resetCards(snapshot: CardSnapshot): void {
+    this.clearEdits()
+    this.cards = snapshot
+    this.focusCard = ''
+    this.cardVersion++
+    this.hiddenList = false
+    this.positions.clear()
+    this.collapsed = snapshot.template.items.filter((item: CardItem) => !!item.collapsed)
+      .map((item: CardItem) => item.id)
+  }
+
+  bindCards(): void {
+    if (!this.entry.cards) this.entry.cards = encodeCards(this.cards)
+  }
+
+  changeCard(id: string, value: string, remember: boolean = true): boolean {
+    if (this.busy || !this.appUnlocked) return false
+    if (value === cardText(this.cards, id)) return true
+    try {
+      const updated = setCardText(this.cards, id, value)
+      this.entry.cards = encodeCards(updated)
+      if (remember) {
+        this.edits.remember(id, cardText(this.cards, id), value, false)
+        this.updateEdits()
+      }
+      this.cards = updated
+      this.scheduleSave()
+      return true
+    } catch (_) {
+      this.notify('卡片格式错误或超过 256 Ki 字符，未保存修改')
+      return false
+    }
+  }
+
+  async saveLibrary(value: CardLibrary): Promise<boolean> {
+    if (this.busy || !this.appUnlocked) return false
+    this.busy = true
+    try {
+      const preview = this.entry.cards ? null : openCards(this.entry, value, this.yesterday)
+      await this.store.saveCardLibrary(JSON.stringify(value))
+      this.library = value
+      if (preview) this.resetCards(preview)
+      return true
+    } catch (_) {
+      this.notify('模板库保存失败，请检查格式和存储空间')
+      return false
+    } finally {
+      this.busy = false
+    }
+  }
+
+  async applyCards(template: CardTemplate, undo: boolean = false): Promise<boolean> {
+    if (this.busy || !this.appUnlocked || this.listening >= 0) return false
+    this.busy = true
+    try {
+      if (!await this.flush() || !this.appUnlocked) return false
+      const next = applyTemplate(this.entry, this.cards, template, this.yesterday)
+      const previous = this.entry.cards
+      this.saves.checkpoint()
+      this.entry.cards = encodeCards(next)
+      this.saves.changed()
+      if (!await this.flush()) {
+        this.entry.cards = previous
+        this.saves.changed()
+        this.notify('切换失败，已保留原布局')
+        return false
+      }
+      this.undoTemplate = undo ? null : copyTemplate(this.cards.template)
+      this.resetCards(next)
+      this.panel = ''
+      return true
+    } catch (_) {
+      this.notify('无法应用模板，请检查卡片格式及数量。已有内容不会被删除。')
+      return false
+    } finally {
+      this.busy = false
+    }
+  }
+
+  showCard(id: string, hidden: boolean): void {
+    const template = copyTemplate(this.cards.template)
+    const item = template.items.find((row: CardItem) => row.id === id)
+    if (!item) return
+    item.hidden = hidden
+    this.applyCards(template)
+  }
+
+  undoLayout(): void {
+    const template = this.undoTemplate
+    if (template) this.applyCards(template, true)
+  }
+
+  toggleCard(id: string): void {
+    if (this.listening >= 0) return
+    this.collapsed = this.collapsed.includes(id) ?
+      this.collapsed.filter((key: string) => key !== id) : this.collapsed.concat(id)
+  }
+
+  focusOn(id: string): void {
+    if (this.listening >= 0 || this.busy) return
+    this.focusCard = id
+    this.collapsed = this.collapsed.filter((key: string) => key !== id)
+    this.scroller.scrollTo({ xOffset: 0, yOffset: 0 })
+  }
+
+  shownCards(): CardItem[] {
+    const visible = this.visibleCards(false)
+    return this.focusCard ? visible.filter((item: CardItem) => item.id === this.focusCard) : visible
+  }
+
+  jumpCard(id: string): void {
+    if (this.focusCard) {
+      this.focusOn(id)
+      return
+    }
+    this.collapsed = this.collapsed.filter((key: string) => key !== id)
+    this.scroller.scrollTo({ xOffset: 0, yOffset: this.positions.get(id) ?? 0 })
+  }
+
+  visibleCards(hidden: boolean): CardItem[] {
+    return this.cards.template.items.filter((item: CardItem) => !!item.hidden === hidden)
+  }
+
+  groupStart(index: number): boolean {
+    const items = this.visibleCards(false)
+    return !!items[index]?.group && (index === 0 || items[index].group !== items[index - 1].group)
+  }
+
+  toggleGroup(group: string): void {
+    if (this.listening >= 0) return
+    const ids = this.visibleCards(false).filter((item: CardItem) => item.group === group)
+      .map((item: CardItem) => item.id)
+    const open = ids.some((id: string) => !this.collapsed.includes(id))
+    const other = this.collapsed.filter((id: string) => !ids.includes(id))
+    this.collapsed = open ? other.concat(ids) : other
+  }
+
   scheduleSave(): void {
+    AppLock.touch()
+    this.bindCards()
     this.status = '待保存'
     this.saves.schedule(() => { this.flush() })
   }
@@ -400,18 +630,30 @@ struct DiaryPage {
     this.getUIContext().getPromptAction().showToast({ message: message })
   }
 
-  async addPhotos(index: number): Promise<void> {
+  async addPhotos(index: number, owner: string = ''): Promise<void> {
     if (this.busy || this.listening >= 0) return
     this.busy = true
-    this.collapsed = this.collapsed.filter((i: number) => i !== index)
+    this.collapsed = this.collapsed.filter((i: string) => i !== (owner || String(index)))
+    const day = this.entry.day
+    let imported: string[] = []
     try {
-      const names = await pickPhotos(index)
-      if (names.length === 0) return
-      this.entry.photos = this.entry.photos.concat(names)
+      imported = await pickPhotos(owner ? 4 : index)
+      if (imported.length === 0) return
+      if (this.entry.day !== day) throw new Error('日期已切换')
+      if (owner) {
+        const next = attachPhotos(this.cards, owner, this.entry.photos.length, imported.length)
+        this.entry.cards = encodeCards(next)
+        this.cards = next
+      } else this.bindCards()
+      this.entry.photos = this.entry.photos.concat(imported)
+      imported = []
       this.saves.changed()
       await this.flush()
     } catch (_) {
-      this.notify('图片导入失败，请检查存储空间后重试')
+      for (const name of imported) {
+        try { await discardPhoto(name) } catch (_) { /* 孤立图片可从存储管理清理 */ }
+      }
+      this.notify('图片导入失败，请检查卡片大小及存储空间')
     } finally {
       this.busy = false
     }
@@ -420,28 +662,46 @@ struct DiaryPage {
   async removePhoto(name: string): Promise<void> {
     if (this.busy || !this.entry.photos.includes(name)) return
     this.busy = true
-    this.saves.checkpoint()
     const previous = this.entry.photos
-    this.entry.photos = previous.filter((item: string) => item !== name)
-    this.expanded = ''
-    this.saves.changed()
-    if (!await this.flush()) {
+    const snapshot = this.cards
+    const saved = this.entry.cards
+    try {
+      if (!await this.flush()) return
+      this.saves.checkpoint()
+      const keep: number[] = []
+      previous.forEach((item: string, index: number) => {
+        if (item !== name) keep.push(index)
+      })
+      const updated = saved ? remapCardPhotos(saved, keep) : ''
+      const next = cardData(updated)
+      this.entry.photos = keep.map((index: number) => previous[index])
+      this.entry.cards = updated
+      if (next) this.cards = next
+      this.expanded = ''
+      this.saves.changed()
+      if (!await this.flush()) throw new Error('图片移除失败')
+    } catch (_) {
       this.entry.photos = previous
+      this.entry.cards = saved
+      this.cards = snapshot
       this.saves.changed()
       this.notify('移除失败，已保留图片')
+    } finally {
+      this.busy = false
     }
-    this.busy = false
   }
 
   cancelSpeech(): void {
-    this.speech?.cancel()
+    const previous = this.speech
     this.speech = undefined
+    previous?.cancel()
     this.listening = -1
+    this.customSpeech = ''
     this.finishing = false
     this.preview = ''
   }
 
-  dictate(index: number): void {
+  dictate(index: number, custom: string = ''): void {
     if (this.busy || this.finishing) return
     if (this.listening === index) {
       this.finishing = true
@@ -450,22 +710,27 @@ struct DiaryPage {
     }
     if (this.listening >= 0) return
     const day = this.entry.day
-    this.collapsed = this.collapsed.filter((i: number) => i !== index)
+    this.customSpeech = custom
+    this.collapsed = this.collapsed.filter((i: string) => i !== (custom || String(index)))
     this.listening = index
     this.preview = '准备麦克风…'
-    this.speech = new DiarySpeech((text: string) => {
-      this.preview = text
+    const speech = new DiarySpeech((text: string) => {
+      if (this.speech === speech) this.preview = text
     }, (text: string, error: string) => {
+      if (this.speech !== speech) return
       this.cancelSpeech()
-      if (day !== this.entry.day) return
+      if (day !== this.entry.day || !this.appUnlocked) return
       if (text) {
-        const previous = this.entry.fields[index]
-        this.change(index, previous ? previous + '\n' + text : text)
+        const previous = custom ? cardText(this.cards, custom) : this.entry.fields[index]
+        const result = previous ? previous + '\n' + text : text
+        if (custom) this.changeCard(custom, result)
+        else this.change(index, result)
         this.flush()
       }
       if (error) this.notify(error)
       else if (!text) this.notify('没有识别到语音')
     })
+    this.speech = speech
     this.speech.start(getContext(this) as common.UIAbilityContext)
   }
 
@@ -496,32 +761,98 @@ struct DiaryPage {
   }
 
   @Builder
+  builtIn(item: CardItem, index: number) {
+    DiarySection({
+      cardTitle: (item.icon || '') + item.title, cardHeight: item.height || 'normal',
+      cardTint: cardTint(item.color || '', this.colors.accent, this.colors.dark),
+      day: this.entry.day, index: index, text: this.entry.fields[index], hint: item.hint || this.hints[index],
+      plan: this.entry.fields[0], improve: this.entry.fields[3], photos: cardPhotos(this.cards, this.entry.photos, ''),
+      manualPlan: this.entry.manualPlan, format: this.format, collapsed: this.collapsed.includes(item.id),
+      listening: this.listening, finishing: this.finishing, preview: this.preview,
+      change: (i: number, text: string) => { this.change(i, text) },
+      toggle: () => { this.toggleCard(item.id) },
+      onEditorFocus: (focused: boolean) => { this.focused = focused },
+      addPhotos: (i: number) => { this.addPhotos(i) },
+      onPhoto: (name: string) => { this.expanded = name },
+      dictate: (i: number) => { this.dictate(i) },
+      cancelSpeech: () => { this.cancelSpeech() }
+    })
+  }
+
+  @Builder
+  cardBar() {
+    Row({ space: 8 }) {
+      Text(this.cards.template.name + ' · v' + this.cards.template.version).fontSize(15).fontColor(this.colors.accent)
+        .fontWeight(FontWeight.Medium).layoutWeight(1).maxLines(2).onClick(() => { this.navigate('cards') })
+      if (this.undoTemplate) {
+        Text('撤销布局').fontSize(13).fontColor(this.colors.accent).onClick(() => { this.undoLayout() })
+      }
+      if (this.visibleCards(true).length) {
+        Text('隐藏 ' + this.visibleCards(true).length).fontSize(13).fontColor(this.colors.muted)
+          .onClick(() => { this.hiddenList = !this.hiddenList })
+      }
+      if (this.visibleCards(false).length && !this.focusCard) {
+        Text('专注').fontSize(14).fontColor(this.colors.accent)
+          .onClick(() => { this.focusOn(this.visibleCards(false)[0].id) })
+      }
+      Button('编辑').height(32).fontSize(14).backgroundColor(this.colors.soft).fontColor(this.colors.accent)
+        .onClick(() => { this.navigate('cards') })
+    }.width('100%').enabled(this.listening < 0)
+    if (this.hiddenList) {
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(this.visibleCards(true), (item: CardItem) => {
+          Button('恢复 ' + item.title).fontSize(13).margin(3).fontColor(this.colors.ink)
+            .backgroundColor(this.colors.soft).onClick(() => { this.showCard(item.id, false) })
+        }, (item: CardItem) => item.id + this.cardVersion)
+      }
+    }
+    Scroll() {
+      Row({ space: 6 }) {
+        ForEach(this.visibleCards(false), (item: CardItem) => {
+          Button(item.title).height(32).fontSize(13)
+            .fontColor(this.focusCard === item.id ? this.colors.onAccent : this.colors.ink)
+            .backgroundColor(this.focusCard === item.id ? this.colors.accent : this.colors.paper)
+            .onClick(() => { this.jumpCard(item.id) })
+        }, (item: CardItem) => item.id + ':' + this.cardVersion)
+      }
+    }.scrollable(ScrollDirection.Horizontal).width('100%').scrollBar(BarState.Off)
+  }
+
+  @Builder
   sections() {
-    ForEach(DIARY_ORDER, (index: number) => {
-      DiarySection({
-        day: this.entry.day, index: index, text: this.entry.fields[index], hint: this.hints[index],
-        plan: this.entry.fields[0], improve: this.entry.fields[3], photos: this.entry.photos,
-        manualPlan: this.entry.manualPlan, format: this.format, collapsed: this.collapsed.includes(index),
-        listening: this.listening, finishing: this.finishing, preview: this.preview,
-        change: (i: number, text: string) => { this.change(i, text) },
-        toggle: () => {
-          this.collapsed = this.collapsed.includes(index) ?
-            this.collapsed.filter((i: number) => i !== index) : this.collapsed.concat(index)
-        },
-        onEditorFocus: (focused: boolean) => { this.focused = focused },
-        addPhotos: (i: number) => { this.addPhotos(i) },
-        onPhoto: (name: string) => { this.expanded = name },
-        dictate: (i: number) => { this.dictate(i) },
-        cancelSpeech: () => { this.cancelSpeech() }
-      })
-    }, (index: number) => this.entry.day + '-' + index)
+    this.cardBar()
+    ForEach(this.shownCards(), (item: CardItem, index: number) => {
+      Column({ space: 6 }) {
+        if (!this.focusCard && this.groupStart(index)) {
+          Text((item.group || '') + '  ▾').fontWeight(FontWeight.Bold).fontSize(15).fontColor(this.colors.accent)
+            .onClick(() => { this.toggleGroup(item.group || '') })
+        }
+        if (item.id.startsWith('c-')) {
+          CardEditor({ item: item, text: cardText(this.cards, item.id), reference: cardText(this.yesterday, item.id),
+            photos: cardPhotos(this.cards, this.entry.photos, item.id),
+            addPhotos: () => { this.addPhotos(4, item.id) }, onPhoto: (name: string) => { this.expanded = name },
+            format: this.format, collapsed: this.collapsed.includes(item.id), listening: this.listening >= 0,
+            speaking: this.customSpeech === item.id, preview: this.preview,
+            dictate: () => { this.dictate(8, item.id) }, toggle: () => { this.toggleCard(item.id) },
+            focus: (focused: boolean) => { this.focused = focused },
+            change: (value: string) => this.changeCard(item.id, value) })
+        } else {
+          this.builtIn(item, Number(item.id))
+        }
+      }.width('100%').alignItems(HorizontalAlign.Start)
+        .onAreaChange((_before: Area, area: Area) => {
+          const position = Number(area.position.y)
+          if (Number.isFinite(position)) this.positions.set(item.id, position)
+        })
+    }, (item: CardItem) => item.id + ':' + this.cardVersion)
   }
 
   @Builder
   settings() {
     Column({ space: 14 }) {
       Text('设置与数据').fontColor(this.colors.ink).fontSize(22)
-      Button('日记模板与每日提醒').onClick(() => { this.panel = 'prompts' })
+      Button('卡片与模板').onClick(() => { this.panel = 'cards' })
+      Button('写作提示与每日提醒').onClick(() => { this.panel = 'prompts' })
       Button('相册与存储').onClick(() => { this.panel = 'album' })
       Button('应用锁').onClick(() => { this.panel = 'lock' })
       Button('字号、排版与主题').onClick(() => { this.panel = 'format' })
@@ -564,6 +895,11 @@ struct DiaryPage {
               .catch(() => { this.notify('无法打开笔记') })
           }
         }).layoutWeight(1)
+      } else if (this.panel === 'cards') {
+        CardManager({ controller: this.cardBack, day: this.entry.day, source: this.library, current: this.cards.template,
+          save: (value: CardLibrary) => this.saveLibrary(value),
+          apply: (template: CardTemplate) => this.applyCards(template), leave: () => { this.panel = '' } })
+          .enabled(!this.busy).layoutWeight(1)
       } else if (this.panel === 'lock') {
         Scroll() {
           Column({ space: 12 }) {
@@ -604,19 +940,52 @@ struct DiaryPage {
         this.diaryPanel()
       }
     }.width('100%').height('100%').padding(this.expanded || this.privateOpen ? 0 : 12).backgroundColor(this.colors.bg)
+      .onTouch(() => { AppLock.touch() })
+  }
+
+  @Builder
+  writingTools() {
+    Row({ space: 6 }) {
+      Button('撤销').fontSize(13).height(30).padding(0).layoutWeight(1).enabled(this.canUndo)
+        .fontColor(this.colors.ink).backgroundColor(this.colors.paper).onClick(() => { this.editStep(false) })
+      Button('重做').fontSize(13).height(30).padding(0).layoutWeight(1).enabled(this.canRedo)
+        .fontColor(this.colors.ink).backgroundColor(this.colors.paper).onClick(() => { this.editStep(true) })
+      if (!this.focusCard) {
+        Button(this.emptyLabel()).fontSize(13).height(30).padding(0).layoutWeight(1.35)
+          .fontColor(this.colors.ink).backgroundColor(this.colors.paper).onClick(() => { this.foldEmpty() })
+      }
+      Button('快速随笔').fontSize(13).height(30).padding(0).layoutWeight(1.35)
+        .fontColor(this.colors.accent).backgroundColor(this.colors.soft).onClick(() => { this.quickJournal() })
+    }.width('100%').enabled(this.listening < 0 && !this.busy)
   }
 
   @Builder
   diaryPanel() {
     Column({ space: 12 }) {
-      DiaryHeader({ day: this.entry.day, today: this.today, status: this.status,
-        pending: this.pending, busy: this.busy, editingWeather: this.editingWeather, listening: this.listening,
-        weatherHint: this.weatherHint, placeHint: this.placeHint, scheduleHint: this.scheduleHint,
-        navigate: (target: string) => { this.navigate(target) }, flush: () => { this.flush() },
-        editWeather: () => { this.editingWeather = true; this.scroller.scrollTo({ xOffset: 0, yOffset: 0 }) },
-        fetchWeather: () => { this.fetchWeather() }, stay: () => { this.following = false; this.pending = false },
-        selectDay: (day: string) => { this.selectDay(day) }, pickDay: () => { this.pickDay() }
-      })
+      if (this.focusCard) {
+        Row({ space: 8 }) {
+          Button('退出专注').fontColor(this.colors.accent).backgroundColor(this.colors.soft).fontSize(14)
+            .enabled(this.listening < 0).onClick(() => { this.focusOn('') })
+          Column() {
+            Text(this.entry.day).fontSize(16).fontColor(this.colors.ink)
+            Text(this.status).fontSize(12).fontColor(this.colors.muted)
+          }.layoutWeight(1)
+          Button('保存').fontColor(this.colors.onAccent).backgroundColor(this.colors.accent).fontSize(14)
+            .enabled(this.listening < 0).onClick(() => { this.flush() })
+        }.width('100%')
+      } else {
+        DiaryHeader({ heading: this.cards.template.name, day: this.entry.day, today: this.today, status: this.status,
+          pending: this.pending, busy: this.busy, editingWeather: this.editingWeather, listening: this.listening,
+          weatherHint: this.weatherHint, placeHint: this.placeHint, scheduleHint: this.scheduleHint,
+          navigate: (target: string) => { this.navigate(target) }, flush: () => { this.flush() },
+          editWeather: () => { this.editingWeather = true; this.scroller.scrollTo({ xOffset: 0, yOffset: 0 }) },
+          fetchWeather: () => { this.fetchWeather() }, stay: () => { this.following = false; this.pending = false },
+          selectDay: (day: string) => { this.selectDay(day) }, pickDay: () => { this.pickDay() }
+        })
+      }
+      if (!this.editingWeather) {
+        this.writingTools()
+      }
       Scroll(this.scroller) {
         Column({ space: 12 }) {
           if (this.editingWeather) {
@@ -632,19 +1001,21 @@ struct DiaryPage {
                 this.entry.score = 0
                 this.scheduleSave()
               } })
-            TaskProgress({ plan: this.entry.fields[0] })
-            ForEach([this.entry.day], (day: string) => {
-              DiaryMeta({ onEditorFocus: (value: boolean) => { this.focused = value }, mood: this.entry.mood, tags: this.entry.tags, favorite: this.entry.favorite,
-                words: diaryWords(this.entry.fields),
-                onMood: (mood: string) => { this.entry.mood = mood; this.scheduleSave() },
-                onTags: (tags: string[]) => { this.entry.tags = tags; this.scheduleSave() },
-                onFavorite: () => { this.entry.favorite = !this.entry.favorite; this.scheduleSave() } })
-            }, (day: string) => day)
+            if (!this.focusCard) {
+              TaskProgress({ plan: this.entry.fields[0] })
+              ForEach([this.entry.day], (day: string) => {
+                DiaryMeta({ onEditorFocus: (value: boolean) => { this.focused = value }, mood: this.entry.mood, tags: this.entry.tags, favorite: this.entry.favorite,
+                  words: diaryWords(this.entry.fields.concat(this.cards.values.map((item: CardValue) => item.text))),
+                  onMood: (mood: string) => { this.entry.mood = mood; this.scheduleSave() },
+                  onTags: (tags: string[]) => { this.entry.tags = tags; this.scheduleSave() },
+                  onFavorite: () => { this.entry.favorite = !this.entry.favorite; this.scheduleSave() } })
+              }, (day: string) => day)
+            }
             this.sections()
           }
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.layoutWeight(1).enabled(!this.busy)
-      if (!this.editingWeather) {
+      if (!this.editingWeather && !this.focusCard) {
         DiaryNavigation({ navigate: (target: string) => { this.navigate(target) } })
           .enabled(!this.busy && this.listening < 0)
       }

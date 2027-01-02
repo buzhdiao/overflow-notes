@@ -1,9 +1,12 @@
+import { ReviewLayoutEditor } from './ReviewLayoutEditor'
+import { CardMetric } from '../model/CardReport'
+import { CardInsights } from './CardInsights'
 import { AppLock } from '../database/AppLock'
 import { Checklist, TaskProgress } from './Checklist'
 import { queueBackup } from '../common/BackupQueue'
 import { DiaryPalette } from '../model/DiaryPalette'
 import { dayKey, localDay, previousDay, DIARY_SECTIONS } from '../model/Diary'
-import { DaySummary, Summary, Review, PERIODS, SCORE_BANDS, monthCells, periodStart,
+import { DaySummary, Summary, Review, ReviewLayout, ReviewSources, PERIODS, SCORE_BANDS, monthCells, periodStart,
   scoreBand, shiftDays } from '../model/Insights'
 import { InsightsStore } from '../database/InsightsStore'
 import { InsightsSearch } from './InsightsSearch'
@@ -12,9 +15,9 @@ import { InsightsSearch } from './InsightsSearch'
 const pendingReviews = new Map<string, Review>()
 const reviewWrites = new Map<string, Promise<boolean>>()
 const REVIEW_PAGE = 14
-const TABS: string[] = ['calendar', 'stats', 'review', 'search']
-const TITLES: string[] = ['日历', '统计', '复盘', '搜索']
-const KINDS: string[] = ['周', '月', '年']
+const TABS: string[] = ['calendar', 'stats', 'review', 'search', 'cards']
+const TITLES: string[] = ['日历', '统计', '复盘', '搜索', '卡片']
+const KINDS: string[] = ['周', '月', '季度', '年']
 const MARKS: string[] = ['#B7484A', '#A5630D', '#247458', '#306FA7']
 
 export class InsightsController {
@@ -34,6 +37,9 @@ export struct InsightsPanel {
   @State tab: string = 'calendar'
   @State anchor: string = ''
   @State kind: string = 'week'
+  @State reviewLayout: ReviewLayout = new ReviewLayout()
+  @State material: ReviewSources = new ReviewSources()
+  @State configuring: boolean = false
   @State periods: Review = new Review('week', dayKey(new Date()))
   @State days: DaySummary[] = []
   @State summary: Summary = new Summary([], '', '', '')
@@ -86,7 +92,7 @@ export struct InsightsPanel {
   }
 
   async prepare(tab: string, anchor: string, kind: string): Promise<void> {
-    if (tab === 'search') return
+    if (tab === 'search' || tab === 'cards') return
     const today = dayKey(new Date())
     if (this.today !== today) {
       this.today = today
@@ -106,7 +112,13 @@ export struct InsightsPanel {
       this.historyDay = today
     }
     if (tab === 'review') {
-      const key = kind + ':' + periodStart(kind, anchor)
+      const start = periodStart(kind, anchor)
+      const end = previousDay(periodStart(kind, anchor, 1))
+      const layout = await this.store.layout(kind)
+      const material = await this.store.reviewSources(start, end > today ? today : end)
+      this.reviewLayout = layout
+      this.material = material
+      const key = kind + ':' + start
       const writing = reviewWrites.get(key)
       if (writing) await writing
       const pending = pendingReviews.get(key)
@@ -175,8 +187,34 @@ export struct InsightsPanel {
     return this.writing
   }
 
+  async configureReview(): Promise<void> {
+    if (this.busy) return
+    this.busy = true
+    this.configuring = await this.flush()
+    this.busy = false
+  }
+
+  async saveLayout(layout: ReviewLayout): Promise<boolean> {
+    if (this.busy) return false
+    this.busy = true
+    try {
+      await this.store.saveLayout(this.kind, layout)
+      this.reviewLayout = layout
+      this.configuring = false
+      return true
+    } catch (_) {
+      return false
+    } finally {
+      this.busy = false
+    }
+  }
+
   async leave(day: string): Promise<void> {
     if (this.busy) return
+    if (this.configuring) {
+      this.configuring = false
+      return
+    }
     this.busy = true
     const ok = await this.flush()
     this.busy = false
@@ -192,13 +230,13 @@ export struct InsightsPanel {
       if (!await this.flush()) return
       this.status = ''
       await this.prepare(tab, anchor, kind)
-      const wasSearch = this.tab === 'search'
+      const wasSearch = this.tab === 'search' || this.tab === 'cards'
       this.page = 0
       this.kind = kind
       this.anchor = anchor
       this.tab = tab
       this.summarize()
-      if (tab !== 'search' && !wasSearch) this.scroller.scrollEdge(Edge.Top)
+      if (tab !== 'search' && tab !== 'cards' && !wasSearch) this.scroller.scrollEdge(Edge.Top)
     } catch (_) {
       this.message = '读取失败，点击重试'
     } finally {
@@ -224,6 +262,8 @@ export struct InsightsPanel {
   label(): string {
     if (this.tab === 'calendar') return this.anchor.slice(0, 7)
     if (this.tab === 'stats') return shiftDays(this.anchor, 1 - this.span) + ' 至 ' + this.anchor
+    if (this.kind === 'quarter') return this.anchor.slice(0, 4) + ' 年第 ' +
+      (Math.floor(localDay(this.anchor).getMonth() / 3) + 1) + ' 季度'
     if (this.kind === 'week') return this.periods.start + ' 至 ' + shiftDays(this.periods.start, 6)
     return this.anchor.slice(0, this.kind === 'year' ? 4 : 7)
   }
@@ -267,11 +307,11 @@ export struct InsightsPanel {
         Text(item.day + (item.photos ? '  ·  有图' : '')).fontSize(15).fontColor(this.colors.accent).layoutWeight(1)
         Text(item.scored ? item.score + ' 分' : '未评分').fontSize(14).fontColor(this.colors.muted)
       }.width('100%')
-      if (item.excerpt) {
+      if (!showImprovement && item.excerpt) {
         Text(item.excerpt).fontSize(15).fontColor(this.colors.ink).maxLines(2)
       }
-      if (showImprovement && item.improve) {
-        Text('改进  ' + item.improve).fontSize(14).fontColor(this.colors.muted).maxLines(3)
+      if (showImprovement && this.material.describe(item.day, this.reviewLayout)) {
+        Text(this.material.describe(item.day, this.reviewLayout)).fontSize(14).fontColor(this.colors.ink)
       }
     }.padding(14).width('100%').alignItems(HorizontalAlign.Start).backgroundColor(this.colors.paper)
       .borderRadius(14).onClick(() => { this.leave(item.day) })
@@ -409,13 +449,13 @@ export struct InsightsPanel {
   @Builder
   field(index: number) {
     Column({ space: 6 }) {
-      Text(DIARY_SECTIONS[index]).fontColor(this.colors.accent).fontSize(16).fontWeight(FontWeight.Medium)
+      Text(DIARY_SECTIONS[index].slice(0, 4) + this.reviewLayout.titles[index]).fontColor(this.colors.accent).fontSize(16).fontWeight(FontWeight.Medium)
       if (index === 0 && !this.periods.manual) {
         Text('自动沿用上一期的改进，编辑后以手写计划为准。').fontSize(13).fontColor(this.colors.muted)
       }
-      TextArea({ text: this.periods.fields[index], placeholder: '写下本期' + DIARY_SECTIONS[index].slice(4) })
+      TextArea({ text: this.periods.fields[index], placeholder: this.reviewLayout.hints[index] })
         .fontSize(16).fontColor(this.colors.ink).backgroundColor(this.colors.soft).width('100%')
-        .constraintSize({ minHeight: 90 }).onChange((value: string) => { this.edit(index, value) })
+        .constraintSize({ minHeight: 90 }).onChange((value: string) => { AppLock.touch(); this.edit(index, value) })
       if (index === 0) {
         TaskProgress({ plan: this.periods.fields[0] })
       }
@@ -431,7 +471,7 @@ export struct InsightsPanel {
   review() {
     Row({ space: 8 }) {
       ForEach(KINDS, (name: string, index: number) => {
-        Button(name + '复盘').fontSize(14).layoutWeight(1)
+        Button(name + '复盘').fontSize(13).padding(0).layoutWeight(1)
           .fontColor(this.kind === PERIODS[index] ? this.colors.onAccent : this.colors.ink)
           .backgroundColor(this.kind === PERIODS[index] ? this.colors.accent : this.colors.soft)
           .onClick(() => { this.go('review', this.anchor, PERIODS[index]) })
@@ -439,7 +479,11 @@ export struct InsightsPanel {
     }.width('100%')
     this.overview(this.summary)
     Column({ space: 8 }) {
-      Text('本期摘要').fontWeight(FontWeight.Bold).fontSize(16).fontColor(this.colors.ink)
+      Row() {
+        Text('本期摘要').fontWeight(FontWeight.Bold).fontSize(16).fontColor(this.colors.ink).layoutWeight(1)
+        Button('编辑复盘模板').height(32).fontSize(13).fontColor(this.colors.accent).backgroundColor(this.colors.soft)
+          .onClick(() => { this.configureReview() })
+      }.width('100%')
       Row() {
         this.metric('最低分', this.summary.rated ? String(this.summary.low) : '—')
         this.metric('最高分', this.summary.rated ? String(this.summary.high) : '—')
@@ -447,22 +491,24 @@ export struct InsightsPanel {
         this.metric('计划完成率', this.summary.tasks.rate())
       }.width('100%')
       Text(this.summary.tasks.label()).fontColor(this.colors.ink).fontSize(14)
+      ForEach(Array.from(this.material.metrics.values()), (metric: CardMetric) => {
+        Text(metric.title + ' · ' + metric.count + ' 天  ' + metric.description()).fontSize(14).fontColor(this.colors.ink)
+      }, (metric: CardMetric, index: number) => String(index))
       Text(this.periods.followUp()).fontColor(this.colors.accent).fontSize(14)
       if (this.periods.previous.trim()) {
         Text('上期改进  ' + this.periods.previous).fontColor(this.colors.muted).fontSize(14)
       }
     }.width('100%').padding(14).backgroundColor(this.colors.paper).borderRadius(16)
-    this.field(0)
-    this.field(1)
-    this.field(2)
-    this.field(3)
+    ForEach(this.reviewLayout.order, (field: number) => {
+      this.field(field)
+    }, (field: number) => String(field))
     Row() {
       Text(this.status || '编辑后自动保存').fontSize(14).fontColor(this.colors.muted)
       Blank()
       Button('保存复盘').backgroundColor(this.colors.accent).fontColor(this.colors.onAccent)
         .onClick(() => { this.flush() })
     }.width('100%')
-    Text('本期日记与改进').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.colors.ink)
+    Text('本期日记摘录').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.colors.ink)
     if (this.summary.days === 0) {
       Text('这一期还没有记录').fontSize(14).fontColor(this.colors.muted)
     }
@@ -483,6 +529,19 @@ export struct InsightsPanel {
   }
 
   build() {
+    Column() {
+      if (this.configuring) {
+        ReviewLayoutEditor({ period: KINDS[PERIODS.indexOf(this.kind)], source: this.reviewLayout,
+          options: this.material, cancel: () => { this.configuring = false },
+          confirm: (layout: ReviewLayout) => this.saveLayout(layout) }).enabled(!this.busy)
+      } else {
+        this.content()
+      }
+    }.width('100%').height('100%').padding(12).backgroundColor(this.colors.bg)
+  }
+
+  @Builder
+  content() {
     Column({ space: 12 }) {
       Row() {
         Button('返回').fontSize(15).fontColor(this.colors.ink).backgroundColor(this.colors.soft)
@@ -494,7 +553,7 @@ export struct InsightsPanel {
           Text(this.status).fontSize(13).fontColor(this.colors.muted).margin({ right: 8 })
             .onClick(() => { this.flush() })
         }
-        if (this.tab !== 'search' && this.loaded) {
+        if (this.tab !== 'search' && this.tab !== 'cards' && this.loaded) {
           Button('今天').fontSize(15).fontColor(this.colors.accent).backgroundColor(this.colors.paper)
             .onClick(() => { this.go(this.tab, this.today, this.kind) })
         }
@@ -511,7 +570,9 @@ export struct InsightsPanel {
               .onClick(() => { this.go(TABS[index], this.anchor, this.kind) })
           }, (title: string) => title)
         }.width('100%')
-        if (this.tab === 'search') {
+        if (this.tab === 'cards') {
+          CardInsights({ anchor: this.anchor, onSelect: (day: string) => { this.leave(day) } }).layoutWeight(1)
+        } else if (this.tab === 'search') {
           InsightsSearch({ onSelect: (day: string) => { this.leave(day) }, onNote: this.onNote }).layoutWeight(1)
         } else {
           Scroll(this.scroller) {
@@ -532,6 +593,6 @@ export struct InsightsPanel {
       } else {
         LoadingProgress().width(36).height(36).color(this.colors.accent)
       }
-    }.width('100%').height('100%').padding(12).backgroundColor(this.colors.bg)
+    }.width('100%').height('100%')
   }
 }

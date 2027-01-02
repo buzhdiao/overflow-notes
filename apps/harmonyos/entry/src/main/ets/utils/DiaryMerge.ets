@@ -2,18 +2,35 @@ import { relationalStore } from '@kit.ArkData'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import { photoBlocks } from '../common/DiaryPhotos'
 import { util } from '@kit.ArkTS'
-import { previousDay, validScore, DIARY_SECTIONS, JOURNAL_INDEX, Diary, DailyWeather, dayKey, localDay } from '../model/Diary'
+import { remapCardPhotos, cardPhotoOwners, storedCardText, validCards, previousDay, validScore, DIARY_SECTIONS, JOURNAL_INDEX, Diary, DailyWeather, dayKey, localDay } from '../model/Diary'
 import { tasks, appendTask } from '../model/Tasks'
 import { DiaryHistory } from '../database/DiaryHistory'
 import { DiaryStore } from '../database/DiaryStore'
 
 export class RestoreOptions {
+  startDay: string = ''
+  endDay: string = ''
+  diaries: boolean = true
+  reviews: boolean = true
+  privateDiary: boolean = true
+  notebooks: boolean = true
+  bookName: string = ''
   preview: boolean = false
   restoreRemoved: boolean = false
   fillFields: boolean = false
   fillPhotos: boolean = false
   fillScore: boolean = false
   fillMetadata: boolean = false
+}
+
+export function checkRestoreRange(options: RestoreOptions): void {
+  for (const day of [options.startDay, options.endDay]) {
+    if (day !== '' && (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+      dayKey(localDay(day)) !== day)) throw new Error('Invalid restore date')
+  }
+  if (options.startDay && options.endDay && options.startDay > options.endDay) {
+    throw new Error('Invalid restore range')
+  }
 }
 
 export interface StoredDay {
@@ -24,6 +41,8 @@ export interface StoredDay {
 
 function normalizeEntry(entry: Diary): void {
   if (Array.isArray(entry.fields) && entry.fields.length === 5) entry.fields.push('', '', '')
+  if (entry.cards === undefined) entry.cards = ''
+  if (!validCards(entry.cards, entry.photos)) throw new Error('Invalid card snapshot')
   if (entry.score === undefined) entry.score = 0
   if (entry.scored === undefined) entry.scored = entry.score !== 0
   if (entry.mood === undefined) entry.mood = ''
@@ -61,9 +80,14 @@ export class DiaryMerge {
   private skip: boolean = false
   private originals: Set<string> = new Set()
   private duplicates: Set<string> = new Set()
+  private adoptCards: boolean = false
+  private photoIndex: number = 0
+  private owners: Map<number, string> = new Map()
+  private cardPhotos: Map<string, string> = new Map()
   private pendingName: string = ''
   private pendingHash?: cryptoFramework.Md
-  private options: RestoreOptions
+  private selected: boolean = false
+  readonly options: RestoreOptions
   private removed: number = 0
   private pictures: number = 0
   private weather: number = 0
@@ -85,6 +109,11 @@ export class DiaryMerge {
     this.skipConflicts = skipConflicts || options.preview
     this.tx = tx
     this.store = store
+  }
+
+  inRange(day: string): boolean {
+    return (!this.options.startDay || day >= this.options.startDay) &&
+      (!this.options.endDay || day <= this.options.endDay)
   }
 
   transaction(): relationalStore.Transaction {
@@ -125,22 +154,30 @@ export class DiaryMerge {
   async begin(entry: Diary): Promise<void> {
     normalizeEntry(entry)
     if (entry.day <= this.last) throw new Error('Invalid day order')
-    this.missingSource = previousDay(entry.day) !== this.last
+    this.missingSource = previousDay(entry.day) !== this.last || !this.selected
     this.last = entry.day
+    this.selected = this.options.diaries && this.inRange(entry.day)
+    if (!this.selected) return
     const existing = await this.store.read(entry.day, undefined, this.tx)
     this.local = existing
     if (existing.removed) this.removed++
     this.skip = existing.removed ? !this.options.restoreRemoved :
-      existing.scored || existing.score !== 0 || existing.manualPlan || !!existing.planSnapshot || existing.mood.length > 0 ||
+      !!existing.cards || existing.scored || existing.score !== 0 || existing.manualPlan || !!existing.planSnapshot || existing.mood.length > 0 ||
       existing.favorite || existing.tags.length > 0 || existing.photos.length > 0 ||
       existing.fields.slice(1).some((text: string) => text.length > 0)
+    this.adoptCards = !!entry.cards && !existing.cards && this.options.fillFields
+    this.photoIndex = 0
+    this.owners = cardPhotoOwners(entry.cards)
+    this.cardPhotos.clear()
     this.originals.clear()
     this.duplicates.clear()
     if (this.skip && !existing.removed && this.options.fillPhotos) {
-      for (const name of existing.photos) {
+      const owners = cardPhotoOwners(existing.cards)
+      for (let i = 0; i < existing.photos.length; i++) {
+        const name = existing.photos[i]
         const hash = cryptoFramework.createMd('SHA256')
         const count = await photoBlocks(name, async (bytes: Uint8Array) => { await hash.update({ data: bytes }) })
-        if (count) this.originals.add(name[0] + ':' + (await hash.digest()).data.join(','))
+        if (count) this.originals.add((owners.get(i) || name[0]) + ':' + (await hash.digest()).data.join(','))
       }
     }
     if (this.skip) this.skipped++
@@ -148,7 +185,8 @@ export class DiaryMerge {
   }
 
   private acceptPhoto(name: string): boolean {
-    return !this.skip || (!this.local.removed && this.options.fillPhotos && !this.duplicates.has(name))
+    return !this.skip || (!this.local.removed && this.options.fillPhotos && !this.duplicates.has(name) &&
+      (this.adoptCards || !this.cardPhotos.has(name)))
   }
 
   // 导入时为每张图分配新 ID。补图按栏目和原始字节判重，保留本地图以及不同栏目的相同图片。
@@ -156,7 +194,7 @@ export class DiaryMerge {
     const hash = this.pendingHash
     if (!hash) return
     this.pendingHash = undefined
-    const key = this.pendingName[0] + ':' + (await hash.digest()).data.join(',')
+    const key = (this.cardPhotos.get(this.pendingName) || this.pendingName[0]) + ':' + (await hash.digest()).data.join(',')
     if (this.originals.has(key)) {
       this.duplicates.add(this.pendingName)
       if (!this.options.preview) {
@@ -168,9 +206,12 @@ export class DiaryMerge {
   }
 
   async photoPart(name: string, part: number, data: Uint8Array): Promise<void> {
+    if (!this.selected) return
     if (part === 0) {
       await this.finishPhoto()
       this.pictures++
+      const owner = this.owners.get(this.photoIndex++)
+      if (owner) this.cardPhotos.set(name, owner)
       if (this.skip && this.acceptPhoto(name)) {
         this.pendingName = name
         this.pendingHash = cryptoFramework.createMd('SHA256')
@@ -232,7 +273,17 @@ export class DiaryMerge {
         changed = true
       }
     }
-    const extra = source.photos.filter((name: string) => this.acceptPhoto(name))
+    // 已有模板保留原样；采用源快照时只绑定实际补入的照片。
+    const indices = this.local.photos.map(() => -1)
+    const extra = source.photos.filter((name: string, index: number) => {
+      if (!this.acceptPhoto(name)) return false
+      indices.push(index)
+      return true
+    })
+    if (this.adoptCards) {
+      this.local.cards = remapCardPhotos(source.cards, indices)
+      changed = true
+    }
     if (extra.length) {
       this.photosAdded += extra.length
       this.local.photos = this.local.photos.concat(extra)
@@ -242,7 +293,7 @@ export class DiaryMerge {
   }
 
   // 仅接收可从归档中可见的 P 逐项复原的延期任务。来源日期没有随包导入时才需要保留副本。
-  private async restoreIncoming(entry: Diary): Promise<string> {
+  private async restoreIncoming(entry: Diary, apply: boolean): Promise<string> {
     if (entry.incoming === undefined) return entry.fields[0]
     if (!Array.isArray(entry.incoming) || typeof entry.inherited !== 'string') throw new Error('Invalid plan')
     let visible = entry.inherited
@@ -254,7 +305,7 @@ export class DiaryMerge {
       const next = appendTask(visible, item.text, item.count)
       if (next === visible) throw new Error('Duplicate task')
       visible = next
-      await this.tx.execute(`INSERT OR IGNORE INTO diary_incoming(source,target,task)
+      if (apply) await this.tx.execute(`INSERT OR IGNORE INTO diary_incoming(source,target,task)
         SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM diary WHERE day=? AND
           (removed=1 OR manual_plan=1 OR plan<>''))`, [record.source, entry.day, record.raw, record.source])
     }
@@ -265,7 +316,11 @@ export class DiaryMerge {
   async finish(entry: Diary, observation: DailyWeather | null): Promise<void> {
     await this.finishPhoto()
     if (observation !== null && observation !== undefined) normalizeWeather(entry.day, observation)
-    if (this.skip && this.local.removed) return
+    // 排除的条目仍需检查日期、图片块、天气和延期来源，禁止跳过归档校验。
+    if (!this.selected || (this.skip && this.local.removed)) {
+      await this.restoreIncoming(entry, false)
+      return
+    }
     const localWeather = await this.store.observation(entry.day)
     const weatherMissing = !localWeather || (!localWeather.summary && localWeather.source !== '手动')
     const addObservation = weatherMissing && observation && (!localWeather || !!observation.summary)
@@ -284,8 +339,9 @@ export class DiaryMerge {
     let snapshot = this.skip ? this.local.planSnapshot : ''
     let addedPlan = false
     const fillPlan = this.options.fillFields && !this.local.manualPlan && !this.local.fields[0]
-    if (!entry.manualPlan && (!this.skip || fillPlan)) {
-      const base = await this.restoreIncoming(entry)
+    const applyPlan = !entry.manualPlan && (!this.skip || fillPlan)
+    const base = await this.restoreIncoming(entry, applyPlan)
+    if (applyPlan) {
       if (this.missingSource && base) {
         const previous = await this.store.read(previousDay(entry.day), undefined, this.tx)
         if (!previous.removed && !previous.fields[3]) snapshot = base
@@ -306,13 +362,14 @@ export class DiaryMerge {
       this.photosAdded += entry.photos.length
     }
     const result = this.skip ? this.local : entry
+    if (!validCards(result.cards, result.photos)) throw new Error('Invalid merged card photos')
     const weather = addText ? entry.weather : this.local.weather
     await this.tx.execute(`INSERT OR REPLACE INTO diary
-      (day,plan,action,review,improve,journal,score,is_scored,photos,manual_plan,weather,mood,tags,favorite,removed,plan_snapshot,positives,negatives,lessons)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`,
+      (day,plan,action,review,improve,journal,score,is_scored,photos,manual_plan,weather,mood,tags,favorite,removed,plan_snapshot,positives,negatives,lessons,cards,card_text)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?)`,
       [result.day, result.manualPlan ? result.fields[0] : '', result.fields[1], result.fields[2], result.fields[3],
         result.fields[JOURNAL_INDEX], result.score, result.scored ? 1 : 0, JSON.stringify(result.photos),
         result.manualPlan ? 1 : 0, weather, result.mood, JSON.stringify(result.tags), result.favorite ? 1 : 0, result.manualPlan ? '' : snapshot,
-        result.fields[5], result.fields[6], result.fields[7]])
+        result.fields[5], result.fields[6], result.fields[7], result.cards, storedCardText(result.cards)])
   }
 }

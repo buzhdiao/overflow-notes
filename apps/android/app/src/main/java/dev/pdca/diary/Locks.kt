@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import javax.crypto.Cipher
@@ -28,6 +29,9 @@ fun credentials(scope: String, password: String): Pair<JSONObject, ByteArray> {
     return json("salt" to Secrets.encode(salt), (if (scope == PRIVATE) "encrypted" else "proof") to proof) to key
 }
 
+internal fun retryDelay(failures: Int) =
+    if (failures < 3) 0L else minOf(300_000L, 30_000L shl minOf(4, failures - 3))
+
 internal fun unlock(store: Store, scope: String, row: JSONObject, password: String): ByteArray {
     val attempts = store.get("attempts", scope)
     val now = System.currentTimeMillis()
@@ -39,7 +43,7 @@ internal fun unlock(store: Store, scope: String, row: JSONObject, password: Stri
     } catch (_: Exception) {
         key.fill(0)
         val n = (attempts?.optInt("n") ?: 0) + 1
-        store.put("attempts", scope, json("n" to n, "until" to now + if (n >= 3) 30000L else 0L))
+        store.put("attempts", scope, json("n" to n, "until" to now + retryDelay(n)))
         throw IllegalArgumentException("密码错误或加密记录不可用")
     }
     store.delete("attempts", scope)
@@ -71,7 +75,7 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
                 try {
                     val c = result.cryptoObject!!.cipher!!
                     if (key != null) {
-                        prefs.edit().putString(scope, Secrets.encode(c.iv + c.doFinal(key))).apply()
+                        prefs.edit { putString(scope, Secrets.encode(c.iv + c.doFinal(key))) }
                         vm.say("生物识别已开启")
                     } else {
                         val k = c.doFinal(data, 12, data.size - 12)
@@ -90,7 +94,7 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
     val prefs = ctx.getSharedPreferences("biometric", 0)
     TextButton(onClick = {
         if (prefs.contains(scope)) {
-            prefs.edit().remove(scope).apply()
+            prefs.edit { remove(scope) }
             vm.say("生物识别已关闭")
         } else biometric(vm, ctx, scope, proof, key) {}
     }) { Text("开关生物识别") }
@@ -207,12 +211,14 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
         }
     }
     if (!loaded) return
-    Sheet {
+    val document = remember(text) { PrivateBody.decode(text) }
+    PrivateEditing {
+      Sheet {
         CardBlock {
             Heading("隐私日记")
             ChangePassword(vm, PRIVATE) { vm.go(Page.Diary) }
             Caption("独立密码保护 · 熄屏或离开应用后退出")
-            Writing(vm, text, "只写给自己…") { save(it) }
+            Writing(vm, document.body, "只写给自己…") { save(document.copy(body = it).encoded()) }
             Row {
                 TextButton(onClick = { save(text) }) { Text("保存") }
                 TextButton(onClick = { scope.launch {
@@ -222,6 +228,10 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
                 } }) { Text("历史与回收站") }
                 TextButton(onClick = { confirm = true }) { Text("删除") }
             }
+        }
+        PrivateCardsEditor(vm, document) { changed, snapshot ->
+            if (snapshot) last = 0
+            save(changed.encoded())
         }
         if (show) {
             if (text.isEmpty()) TextButton(onClick = {
@@ -236,13 +246,14 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
                 }
                 if (value == null) { Caption("此版本无法解密"); return@CardBlock }
                 Caption(if (row.optBoolean("trash")) "已删除" else "历史版本")
-                Text(value)
+                Text(remember(value) { PrivateBody.decode(value).preview() })
                 TextButton(onClick = { last = 0; save(value); show = false }) { Text("恢复") }
             }
         }
+      }
     }
-    if (confirm) Ask("移到回收站？", { confirm = false }, { save("", true); confirm = false; show = false }) {
-        Text("本机保留历史 30 天。")
+    if (confirm) Ask("整篇隐私日记移到回收站？", { confirm = false }, { save("", true); confirm = false; show = false }) {
+        Text("包含全部私密卡片。本机保留历史 30 天。")
     }
     if (erase) Ask("永久清除当天隐私日记？", { erase = false }, {
         vm.runJob({ erase = false; show = false; history = emptyList(); text = "" }) {
@@ -256,6 +267,7 @@ private fun biometric(vm: DiaryModel, ctx: MainActivity, scope: String, proof: J
 }
 
 fun DiaryModel.secureWrite(secret: ByteArray, write: Store.(ByteArray) -> Unit) {
+    touch()
     val key = secret.copyOf()
     app.scope.launch {
         try {
@@ -288,7 +300,7 @@ fun DiaryModel.secureWrite(secret: ByteArray, write: Store.(ByteArray) -> Unit) 
             open = false
             vm.runJob({ vm.say("密码已修改，请重新解锁"); exit() }) {
                 rotate(scope, old, password)
-                vm.app.getSharedPreferences("biometric", 0).edit().remove(scope).apply()
+                vm.app.getSharedPreferences("biometric", 0).edit { remove(scope) }
             }
         }
     }) {

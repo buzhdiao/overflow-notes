@@ -24,7 +24,7 @@ export class ArchiveOutput {
     this.length += data.length
   }
 
-  async verify(path: string): Promise<void> {
+  async verify(path: string): Promise<string> {
     const file = await fileIo.open(path, fileIo.OpenMode.READ_ONLY)
     try {
       if (!this.length || (await fileIo.stat(file.fd)).size !== this.length) throw new Error('Invalid file size')
@@ -37,9 +37,11 @@ export class ArchiveOutput {
         await hash.update({ data: new Uint8Array(buffer.slice(0, count)) })
         read += count
       }
-      if (read !== this.length || (await hash.digest()).data.join(',') !== (await this.hash.digest()).data.join(',')) {
+      const digest = (await hash.digest()).data.join(',')
+      if (read !== this.length || digest !== (await this.hash.digest()).data.join(',')) {
         throw new Error('Verification failed')
       }
+      return digest
     } finally {
       await fileIo.close(file)
     }
@@ -47,7 +49,7 @@ export class ArchiveOutput {
 }
 
 export async function saveArchive(path: string, create: boolean,
-  write: (output: ArchiveOutput) => Promise<void>): Promise<void> {
+  write: (output: ArchiveOutput) => Promise<void>): Promise<string> {
   // 选择器已创建空文件。即使用户选择了旧备份，也不能以 TRUNC 打开。
   const mode = create ? fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.CREATE | fileIo.OpenMode.NOFOLLOW :
     fileIo.OpenMode.WRITE_ONLY
@@ -67,5 +69,5 @@ export async function saveArchive(path: string, create: boolean,
   } finally {
     await fileIo.close(file)
   }
-  await output.verify(path)
+  return output.verify(path)
 }

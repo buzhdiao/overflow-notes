@@ -54,6 +54,7 @@ internal class EntranceState {
 
 class DiaryModel(application: Application) : AndroidViewModel(application) {
     val app = application as DiaryApp
+    var inputCard = ""
     var inputSection = -1
     var preview by mutableStateOf<ImportPreview?>(null)
     var request: Transfer? = null
@@ -106,7 +107,8 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
                 val raw = allDays()
                 Snapshot(raw.associateBy { it.date }, resolveDays(raw),
                     rows("weather").associateBy { it.getString("day") },
-                    (listOf("font","dark","spacing","bold","auto","weather","remind","hints","idle","theme","paper") +
+                    (listOf("cardLibrary","appIdle","extended","font","dark","spacing","bold","auto","weather","remind","hints","idle","theme","paper") +
+                        listOf("week","month","quarter","year").map { "reviewLayout-$it" } +
                         sections.indices.map { "hint$it" }).associateWith { setting(it) },
                     rows("book"), rows("review"), localFiles(app))
             }
@@ -141,7 +143,11 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
 
     fun change(value: Day, checkpoint: Boolean = false) {
         if (busy || locked || date != value.date) return
-        entry = value.copy(removed = false)
+        touch()
+        entry = runCatching {
+            bindCards(entry, value.copy(removed = false), data.settings["cardLibrary"].orEmpty(),
+                data.days[date.minusDays(1)]).also { it.checkPhotos() }
+        }.getOrElse { say("卡片格式不正确或内容过长"); return }
         val version = ++revision
         val old = data.raw[date]
         val raw = if (entry.manual) entry else entry.copy(
@@ -223,9 +229,14 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
         morning()
     }
 
+    private var touched = android.os.SystemClock.elapsedRealtime()
+    fun touch() { touched = android.os.SystemClock.elapsedRealtime() }
+    fun idleRemaining(minutes: Long) = touched + minutes * 60_000 - android.os.SystemClock.elapsedRealtime()
+
     fun home() {
         pending = null
         request = null
+        inputCard = ""
         inputSection = -1
         lock(null)
     }
@@ -239,7 +250,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
     fun hide() {
         foreground = false
         // Keep the system picker destination behind the same password prompt.
-        lock(if (request != null || inputSection >= 0 || pending != null) page else null)
+        lock(if (request != null || inputCard.isNotEmpty() || inputSection >= 0 || pending != null) page else null)
     }
     fun morning() {
         if (locked || !ready) return
@@ -257,7 +268,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
         runCatching { captureWeather(app); reload() }.onFailure { say("天气暂不可用，可手动填写") }
     }
 
-    fun importPhoto(uri: Uri, section: Int, target: LocalDate) {
+    fun importPhoto(uri: Uri, section: Int, target: LocalDate, owner: String = "") {
         if (target != date || section !in sections.indices) return
         val name = "${section}_${id()}"
         runJob {
@@ -274,13 +285,16 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
                     require(part > 0)
                 }
                 val row = raw(target)
-                save(row.copy(removed = false, photos = row.photos + name), true)
+                val bound = bindCards(row, row.copy(removed = false), setting("cardLibrary"), raw(target.minusDays(1)))
+                val edited = bound.copy(photos = row.photos + name)
+                save(if (owner.isEmpty()) edited else edited.withOwners(
+                    bound.layout.attachments + (row.photos.size to owner)), true)
             }
         }
     }
 
     fun transfer(uri: Uri?, local: File?, action: String, password: String, prefix: String,
-                 skip: Boolean, fill: MergeOptions, confirmed: String? = null): Unit = runJob {
+                 skip: Boolean, fill: MergeOptions, confirmed: String? = null, options: ZipOptions = ZipOptions()): Unit = runJob {
         val resolver = app.contentResolver
         if (action == "zip" || action == "backup") {
             val lib = library(prefix, action == "backup")
@@ -288,7 +302,7 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
                 require(fd.statSize == 0L) { "请选择新的空文件" }
                 val file = java.io.FileOutputStream(fd.fileDescriptor)
                 try {
-                    if (action == "zip") exportZip(lib, this, file) else backup(lib, this, file, password)
+                    if (action == "zip") exportZip(lib, this, file, options) else backup(lib, this, file, password)
                     file.fd.sync()
                 } catch (e: Exception) {
                     runCatching { file.channel.truncate(0) }
@@ -297,6 +311,11 @@ class DiaryModel(application: Application) : AndroidViewModel(application) {
             }
             say("导出完成，共 ${lib.days.size} 天")
         } else {
+            if (confirmed != null) {
+                runCatching { safetyBackup(app, local) }.getOrElse {
+                    error("恢复前快照创建失败，请检查存储空间，尚未导入")
+                }
+            }
             val report = transaction {
                 val lib = when {
                     local != null -> local.inputStream().use { readBackup(it, this, setting("autoKey")) }

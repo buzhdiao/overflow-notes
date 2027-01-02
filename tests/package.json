@@ -3,7 +3,7 @@
   "private": true,
   "engines": { "node": ">=22.13.0" },
   "scripts": {
-    "test": "node runtime.cjs && node services.cjs && node diary.cjs && node insights.cjs && node insights-panel.cjs && node archive.cjs && node secure.cjs"
+    "test": "node runtime.cjs && node services.cjs && node diary.cjs && node cards.cjs && node insights.cjs && node insights-panel.cjs && node archive.cjs && node secure.cjs"
   },
   "devDependencies": {
     "fflate": "0.8.2",

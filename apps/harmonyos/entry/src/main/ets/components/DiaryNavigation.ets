@@ -8,8 +8,8 @@ export struct DiaryNavigation {
   build() {
     Row({ space: 6 }) {
       Text('日记').textAlign(TextAlign.Center).layoutWeight(1).fontWeight(FontWeight.Bold).fontColor(this.colors.accent)
-      this.destination('日历', 'calendar')
-      this.destination('统计', 'stats')
+      this.destination('回顾', 'calendar')
+      this.destination('复盘', 'review')
       this.destination('笔记本', 'books')
     }.width('100%')
   }
